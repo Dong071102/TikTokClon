@@ -16,7 +16,7 @@ export async function OPTIONS() {
 }
 
 export async function GET(request: NextRequest) {
-  const admin = await getCurrentAdmin();
+  const admin = await getCurrentAdmin(request);
   if (!admin) {
     return new Response("Unauthorized", { status: 401 });
   }
@@ -33,6 +33,9 @@ export async function GET(request: NextRequest) {
 
   try {
     const parsedTarget = new URL(targetUrl);
+    if (parsedTarget.origin === request.nextUrl.origin) {
+      return new Response("Invalid proxy target", { status: 400 });
+    }
     const domain = parsedTarget.hostname;
 
     // Chuẩn bị headers gửi tới web đích
@@ -46,9 +49,11 @@ export async function GET(request: NextRequest) {
       Origin: parsedTarget.origin,
     };
 
-    // Forward cookies nếu có trong cookie store
-    if (cookieStoreByDomain[domain]) {
-      reqHeaders["Cookie"] = cookieStoreByDomain[domain];
+    // Forward cookies nếu có trong cookie store (và tự động vượt màn hình xác nhận tuổi cho Pornhub)
+    const defaultCookies = domain.includes("pornhub.com") ? "accessAgeDisclaimerPH=1" : "";
+    const mergedCookies = [defaultCookies, cookieStoreByDomain[domain]].filter(Boolean).join("; ");
+    if (mergedCookies) {
+      reqHeaders["Cookie"] = mergedCookies;
     }
 
     // Range header nếu client yêu cầu stream video
@@ -107,9 +112,27 @@ export async function GET(request: NextRequest) {
 (function() {
   var REAL_URL = ${JSON.stringify(finalUrl)};
   var REAL_ORIGIN = ${JSON.stringify(finalOrigin)};
+  var capturedStreams = [];
 
-  // Đồng bộ pathname của iframe với trang web đích (đặc biệt quan trọng cho Twitter/X và các trang SPA)
-  // để React Router không bị hiểu nhầm là route 404 "/api/admin/browser-proxy"
+  function checkPotentialMediaUrl(url) {
+    if (!url || typeof url !== 'string') return;
+    if (
+      url.match(/\\.(m3u8|mp4|webm)(\\?|$)/i) ||
+      url.includes('video.twimg.com') ||
+      url.includes('v.redd.it') ||
+      url.includes('/video/') ||
+      url.includes('/stream/') ||
+      url.includes('pornhub.com') ||
+      url.includes('redtube.com')
+    ) {
+      if (capturedStreams.indexOf(url) === -1) {
+        capturedStreams.unshift(url);
+        scanMedia();
+      }
+    }
+  }
+
+  // Đồng bộ pathname của iframe với trang web đích để SPA router nhận đúng đường dẫn
   try {
     var u = new URL(REAL_URL);
     window.history.replaceState(null, '', (u.pathname || '/') + (u.search || ''));
@@ -120,6 +143,7 @@ export async function GET(request: NextRequest) {
   window.fetch = function(input, init) {
     try {
       var fetchUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+      checkPotentialMediaUrl(fetchUrl);
       if (fetchUrl && (fetchUrl.startsWith('/') || (!fetchUrl.startsWith('http://') && !fetchUrl.startsWith('https://')))) {
         var abs = new URL(fetchUrl, REAL_ORIGIN).toString();
         return _origFetch('/api/admin/browser-proxy?url=' + encodeURIComponent(abs), init);
@@ -131,6 +155,7 @@ export async function GET(request: NextRequest) {
   var _origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function(method, url, async, user, password) {
     try {
+      checkPotentialMediaUrl(url);
       if (url && (url.startsWith('/') || (!url.startsWith('http://') && !url.startsWith('https://')))) {
         var abs = new URL(url, REAL_ORIGIN).toString();
         url = '/api/admin/browser-proxy?url=' + encodeURIComponent(abs);
@@ -139,22 +164,64 @@ export async function GET(request: NextRequest) {
     return _origOpen.apply(this, arguments);
   };
 
-  // Bắt tất cả liên kết <a> để giữ người dùng duyệt tiếp trong proxy
+  // Đồng bộ URL khi trang web SPA thay đổi đường dẫn (pushState / replaceState)
+  function notifyUrlChanged() {
+    try {
+      var curPath = window.location.pathname || '/';
+      if (curPath.indexOf('/api/admin/browser-proxy') === 0) return;
+      var realCur = REAL_ORIGIN + curPath + (window.location.search || '') + (window.location.hash || '');
+      REAL_URL = realCur;
+      window.parent.postMessage({
+        type: 'BROWSER_URL_CHANGED',
+        url: realCur,
+        title: document.title
+      }, '*');
+      setTimeout(scanMedia, 800);
+    } catch(e) {}
+  }
+
+  var _origPushState = history.pushState;
+  history.pushState = function() {
+    _origPushState.apply(this, arguments);
+    notifyUrlChanged();
+  };
+
+  var _origReplaceState = history.replaceState;
+  history.replaceState = function() {
+    _origReplaceState.apply(this, arguments);
+    notifyUrlChanged();
+  };
+
+  window.addEventListener('popstate', notifyUrlChanged);
+
+  // Bắt mọi liên kết <a> và điều hướng qua proxy để không bị 404 về localhost hoặc chặn X-Frame-Options
   document.addEventListener('click', function(e) {
+    if (e.defaultPrevented) return;
     var target = e.target;
     while (target && target.tagName !== 'A') {
       target = target.parentElement;
     }
     if (target) {
+      if (target.getAttribute('target') === '_blank') {
+        target.setAttribute('target', '_self');
+      }
+
       var hrefAttr = target.getAttribute('href');
-      if (hrefAttr && !hrefAttr.startsWith('javascript:') && !hrefAttr.startsWith('#')) {
-        e.preventDefault();
+      if (
+        hrefAttr &&
+        !hrefAttr.startsWith('javascript:') &&
+        !hrefAttr.startsWith('#') &&
+        !hrefAttr.startsWith('mailto:') &&
+        !hrefAttr.startsWith('tel:')
+      ) {
         try {
-          var absoluteUrl = new URL(hrefAttr, REAL_URL).toString();
-          window.parent.postMessage({ type: 'BROWSER_NAVIGATE', url: absoluteUrl }, '*');
-        } catch(err) {
-          window.parent.postMessage({ type: 'BROWSER_NAVIGATE', url: hrefAttr }, '*');
-        }
+          var nextUrl = new URL(hrefAttr, REAL_URL);
+          if (nextUrl.protocol === 'http:' || nextUrl.protocol === 'https:') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            window.parent.postMessage({ type: 'BROWSER_NAVIGATE', url: nextUrl.toString() }, '*');
+          }
+        } catch(err) {}
       }
     }
   }, true);
@@ -175,6 +242,8 @@ export async function GET(request: NextRequest) {
   function scanMedia() {
     try {
       var found = [];
+      var seenUrls = new Set();
+
       // 1. Thẻ video
       var videos = document.querySelectorAll('video');
       videos.forEach(function(v) {
@@ -183,16 +252,59 @@ export async function GET(request: NextRequest) {
           var source = v.querySelector('source');
           if (source) src = source.src;
         }
-        if (src) {
-          try {
-            var fullMediaUrl = new URL(src, REAL_URL).toString();
-            found.push({
-              type: 'VIDEO',
-              mediaUrl: fullMediaUrl,
-              thumbnailUrl: v.poster ? new URL(v.poster, REAL_URL).toString() : '',
-              title: document.title || 'Video'
-            });
-          } catch(e) {}
+
+        // Nếu là blob URL (phổ biến trên Twitter, Reddit, YouTube)
+        var sourceStatusUrl = '';
+        var closestArticle = v.closest('article, [data-testid="tweet"], .post, .feed-item');
+        if (closestArticle) {
+          var statusLink = closestArticle.querySelector('a[href*="/status/"], a[href*="/comments/"]');
+          if (statusLink && statusLink.getAttribute('href')) {
+            try {
+              sourceStatusUrl = new URL(statusLink.getAttribute('href'), REAL_URL).toString();
+            } catch(e) {}
+          }
+        }
+
+        // Tìm URL stream thực tế từ network hoặc performance nếu src là blob:
+        if (!src || src.startsWith('blob:')) {
+          if (capturedStreams.length > 0) {
+            src = capturedStreams[0];
+          } else {
+            try {
+              var resources = performance.getEntriesByType('resource');
+              for (var i = resources.length - 1; i >= 0; i--) {
+                var rName = resources[i].name;
+                if (rName.match(/\\.(mp4|m3u8|webm)(\\?|$)/i) || rName.includes('video.twimg.com') || rName.includes('v.redd.it')) {
+                  src = rName;
+                  break;
+                }
+              }
+            } catch(e) {}
+          }
+        }
+
+        var candidate = src || sourceStatusUrl;
+        if (candidate && !seenUrls.has(candidate)) {
+          seenUrls.add(candidate);
+          var poster = v.poster || '';
+          if (closestArticle && !poster) {
+            var posterImg = closestArticle.querySelector('img[src*="twimg.com/media"], img[src*="preview"], img[src*="poster"]');
+            if (posterImg) poster = posterImg.src;
+          }
+
+          var titleText = '';
+          if (closestArticle) {
+            titleText = (closestArticle.innerText || '').slice(0, 80).replace(/\\s+/g, ' ').trim();
+          }
+          if (!titleText) titleText = document.title || 'Video';
+
+          found.push({
+            type: 'VIDEO',
+            mediaUrl: candidate,
+            sourceUrl: sourceStatusUrl || REAL_URL,
+            thumbnailUrl: poster ? new URL(poster, REAL_URL).toString() : '',
+            title: titleText
+          });
         }
       });
 
@@ -204,21 +316,44 @@ export async function GET(request: NextRequest) {
         if (m3u8Matches) {
           m3u8Matches.forEach(function(raw) {
             var clean = raw.replace(/\\\\/g, '');
-            found.push({
-              type: 'VIDEO',
-              mediaUrl: clean,
-              title: document.title || 'HLS Stream'
-            });
+            if (!seenUrls.has(clean)) {
+              seenUrls.add(clean);
+              found.push({
+                type: 'VIDEO',
+                mediaUrl: clean,
+                title: document.title || 'HLS Stream'
+              });
+            }
           });
         }
       });
 
-      // 3. Ảnh chất lượng cao (width/height > 350)
+      // 3. Ảnh chất lượng cao (width/height >= 260px, loại trừ icon, avatar, svg)
       var imgs = document.querySelectorAll('img');
       imgs.forEach(function(img) {
-        if ((img.naturalWidth > 350 || img.naturalHeight > 350 || img.width > 350) && img.src && !img.src.startsWith('data:')) {
+        var imgSrc = img.currentSrc || img.src;
+        if (!imgSrc || imgSrc.startsWith('data:')) return;
+
+        // Bỏ qua icon, logo nhỏ, favicon, avatar
+        var lower = imgSrc.toLowerCase();
+        if (
+          lower.includes('favicon') ||
+          lower.includes('.ico') ||
+          lower.endsWith('.svg') ||
+          lower.includes('avatar') ||
+          lower.includes('emoji') ||
+          lower.includes('profile_images')
+        ) {
+          return;
+        }
+
+        var w = img.naturalWidth || img.width || 0;
+        var h = img.naturalHeight || img.height || 0;
+
+        if ((w >= 260 || h >= 260) && !seenUrls.has(imgSrc)) {
+          seenUrls.add(imgSrc);
           try {
-            var fullImgUrl = new URL(img.src, REAL_URL).toString();
+            var fullImgUrl = new URL(imgSrc, REAL_URL).toString();
             found.push({
               type: 'IMAGE',
               mediaUrl: fullImgUrl,
@@ -244,19 +379,19 @@ export async function GET(request: NextRequest) {
 
   // Chạy quét sau khi tải trang và khi DOM thay đổi
   window.addEventListener('load', scanMedia);
-  setTimeout(scanMedia, 1500);
-  setTimeout(scanMedia, 4000);
+  setTimeout(scanMedia, 1000);
+  setTimeout(scanMedia, 3000);
 
-  // Quan sát DOM mutations (ví dụ player nạp ajax)
+  // Quan sát DOM mutations (ví dụ player nạp ajax hoặc infinite scroll)
   var observer = new MutationObserver(function() {
     clearTimeout(window.__scanTimer);
-    window.__scanTimer = setTimeout(scanMedia, 1000);
+    window.__scanTimer = setTimeout(scanMedia, 800);
   });
   if (document.body) {
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  // Báo URL hiện tại (URL thật) về cho parent update thanh Address bar
+  // Báo URL thật về cho parent update thanh Address bar
   window.parent.postMessage({
     type: 'BROWSER_URL_CHANGED',
     url: REAL_URL,
@@ -266,15 +401,18 @@ export async function GET(request: NextRequest) {
 </script>
 `;
 
+      // Loại bỏ meta CSP nếu trang đích nhúng CSP chặn iframe/script
+      html = html.replace(/<meta[^>]+http-equiv=["']?content-security-policy["']?[^>]*>/gi, "");
+
       // Chèn <base> và injectedScript vào <head>
-      if (html.includes("<head>")) {
+      if (/<head(\s[^>]*)?>/i.test(html)) {
         html = html.replace(
-          "<head>",
-          `<head><base href="${baseHref}">${injectedScript}`
+          /<head(\s[^>]*)?>/i,
+          `$&<base href="${baseHref}">${injectedScript}`
         );
-      } else if (html.includes("<html")) {
+      } else if (/<html(\s[^>]*)?>/i.test(html)) {
         html = html.replace(
-          /<html[^>]*>/,
+          /<html(\s[^>]*)?>/i,
           `$&<head><base href="${baseHref}">${injectedScript}</head>`
         );
       } else {
@@ -324,7 +462,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const admin = await getCurrentAdmin();
+  const admin = await getCurrentAdmin(request);
   if (!admin) {
     return new Response("Unauthorized", { status: 401 });
   }
@@ -341,6 +479,9 @@ export async function POST(request: NextRequest) {
 
   try {
     const parsedTarget = new URL(targetUrl);
+    if (parsedTarget.origin === request.nextUrl.origin) {
+      return new Response("Invalid proxy target", { status: 400 });
+    }
     const domain = parsedTarget.hostname;
     const bodyBuffer = await request.arrayBuffer();
     const contentType = request.headers.get("content-type") || "application/x-www-form-urlencoded";

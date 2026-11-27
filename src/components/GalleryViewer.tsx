@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from "react";
 import useEmblaCarousel from "embla-carousel-react";
-import { ChevronLeft, ChevronRight, Heart, Layers, LayoutGrid, X, ImageIcon, ImageOff } from "lucide-react";
+import { ChevronLeft, ChevronRight, Heart, Layers, LayoutGrid, X, ImageIcon, ImageOff, ExternalLink } from "lucide-react";
 
 interface GalleryViewerProps {
   images: string[];
@@ -10,6 +10,7 @@ interface GalleryViewerProps {
   isActive: boolean;
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
+  sourceUrl?: string | null;
 }
 
 interface GalleryGridItemProps {
@@ -243,6 +244,7 @@ export default function GalleryViewer({
   isActive,
   isFavorite = false,
   onToggleFavorite,
+  sourceUrl,
 }: GalleryViewerProps) {
   const [emblaRef, emblaApi] = useEmblaCarousel({
     axis: "x",
@@ -376,23 +378,38 @@ export default function GalleryViewer({
         </div>
       )}
 
-      {/* Nút Yêu thích (Heart) phía bên phải */}
-      {onToggleFavorite && (
+      {/* Nút Yêu thích & Link gốc phía bên phải */}
+      {(onToggleFavorite || (sourceUrl && /^https?:\/\//i.test(sourceUrl))) && (
         <div className="absolute right-2.5 sm:right-3.5 bottom-16 sm:bottom-20 flex flex-col gap-2.5 sm:gap-3 z-30 opacity-75 hover:opacity-100 active:opacity-100 focus-within:opacity-100 transition-all duration-300">
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleFavorite();
-            }}
-            title={isFavorite ? "Bỏ yêu thích" : "Yêu thích"}
-            className="p-2.5 sm:p-3 rounded-full bg-black/50 text-white backdrop-blur-md hover:bg-black/80 active:scale-90 transition border border-white/20 shadow-lg"
-          >
-            <Heart
-              className={`w-6 h-6 sm:w-7 sm:h-7 transition ${
-                isFavorite ? "fill-red-500 text-red-500 scale-110" : "text-white"
-              }`}
-            />
-          </button>
+          {onToggleFavorite && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleFavorite();
+              }}
+              title={isFavorite ? "Bỏ yêu thích" : "Yêu thích"}
+              className="p-2.5 sm:p-3 rounded-full bg-black/50 text-white backdrop-blur-md hover:bg-black/80 active:scale-90 transition border border-white/20 shadow-lg"
+            >
+              <Heart
+                className={`w-6 h-6 sm:w-7 sm:h-7 transition ${
+                  isFavorite ? "fill-red-500 text-red-500 scale-110" : "text-white"
+                }`}
+              />
+            </button>
+          )}
+
+          {sourceUrl && /^https?:\/\//i.test(sourceUrl) && (
+            <a
+              href={sourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              title="Mở link gốc bài viết"
+              className="p-2.5 sm:p-3 rounded-full bg-black/50 text-white backdrop-blur-md hover:bg-black/80 active:scale-90 transition border border-white/20 shadow-lg flex items-center justify-center"
+            >
+              <ExternalLink className="w-6 h-6 sm:w-7 sm:h-7" />
+            </a>
+          )}
         </div>
       )}
 

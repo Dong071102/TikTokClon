@@ -131,7 +131,14 @@ export function extractTubeMediaFromText(text: string): ExtractedTubeMedia | nul
     };
 
     const validStreams = mediaDefs
-      .filter((d: any) => d && d.videoUrl && typeof d.videoUrl === "string" && d.videoUrl.trim().length > 0)
+      .filter(
+        (d: any) =>
+          d &&
+          d.videoUrl &&
+          typeof d.videoUrl === "string" &&
+          d.videoUrl.trim().length > 0 &&
+          !d.videoUrl.includes("/video/get_media")
+      )
       .map((d: any) => {
         let cleanUrl = d.videoUrl.trim();
         // Unescape ký tự slash nếu còn sót (\/ -> /)

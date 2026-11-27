@@ -35,9 +35,14 @@ import {
   Sparkles,
   Wand2,
   Clock,
+  Users,
+  Download,
 } from "lucide-react";
 import Link from "next/link";
 import { AdminBrowserView } from "@/components/admin/AdminBrowserView";
+import AdminUsersTab from "@/components/admin/AdminUsersTab";
+import ReplaceDomainModal from "@/components/admin/ReplaceDomainModal";
+import ExtensionModal from "@/components/admin/ExtensionModal";
 import { formatDuration, getQualityTag, formatResolutionText, formatFileSize } from "@/lib/mediaUtils";
 
 function renderAdminTextWithLinks(text?: string | null) {
@@ -419,8 +424,8 @@ function ParsedVideoPlayer({
 
 export default function AdminDashboardPage() {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<"link" | "browser" | "web_images" | "upload" | "list">("link");
-  const [user, setUser] = useState<{ email: string; username: string } | null>(null);
+  const [activeTab, setActiveTab] = useState<"link" | "browser" | "web_images" | "upload" | "list" | "users">("link");
+  const [user, setUser] = useState<{ userId?: string; email: string; username: string; role?: "ADMIN" | "CLIENT" } | null>(null);
 
   // States cho Tab 1: Thêm từ Link
   const [inputUrl, setInputUrl] = useState("");
@@ -517,6 +522,9 @@ export default function AdminDashboardPage() {
   const [mediaTotalPages, setMediaTotalPages] = useState(1);
   const [loadingList, setLoadingList] = useState(false);
   const [searchTag, setSearchTag] = useState("");
+  const [searchTitle, setSearchTitle] = useState("");
+  const [showReplaceDomainModal, setShowReplaceDomainModal] = useState(false);
+  const [showExtensionModal, setShowExtensionModal] = useState(false);
   const [listFormatFilter, setListFormatFilter] = useState<"ALL" | "IMAGE" | "GALLERY" | "VIDEO" | "SMALL_IMAGE" | "ERROR_VIDEO">("ALL");
   const [formatCounts, setFormatCounts] = useState<{ all: number; video: number; gallery: number; image: number; smallImage?: number }>({
     all: 0,
@@ -581,7 +589,15 @@ export default function AdminDashboardPage() {
         return res.json();
       })
       .then((data) => {
-        if (data?.authenticated) setUser(data.user);
+        if (!data?.authenticated) {
+          window.location.href = "/admin/login";
+          return;
+        }
+        if (data.user?.role !== "ADMIN") {
+          window.location.href = "/";
+          return;
+        }
+        setUser(data.user);
       })
       .catch(() => {
         window.location.href = "/admin/login";
@@ -1327,7 +1343,8 @@ export default function AdminDashboardPage() {
       page = 1,
       tag = searchTag,
       format = listFormatFilter,
-      limit = mediaLimit
+      limit = mediaLimit,
+      title = searchTitle
     ) => {
       setLoadingList(true);
       try {
@@ -1335,6 +1352,7 @@ export default function AdminDashboardPage() {
         params.set("page", String(page));
         params.set("limit", String(limit));
         if (tag) params.set("tag", tag);
+        if (title.trim()) params.set("title", title.trim());
         if (format && format !== "ALL") params.set("format", format);
 
         const res = await fetch(`/api/admin/media?${params.toString()}`);
@@ -1353,14 +1371,17 @@ export default function AdminDashboardPage() {
         setLoadingList(false);
       }
     },
-    [searchTag, listFormatFilter, mediaLimit]
+    [searchTag, searchTitle, listFormatFilter, mediaLimit]
   );
 
   useEffect(() => {
     if (activeTab === "list") {
-      loadMediaList(mediaPage, searchTag, listFormatFilter, mediaLimit);
+      const timer = setTimeout(() => {
+        loadMediaList(mediaPage, searchTag, listFormatFilter, mediaLimit, searchTitle);
+      }, 250);
+      return () => clearTimeout(timer);
     }
-  }, [activeTab, loadMediaList, mediaPage, searchTag, listFormatFilter, mediaLimit]);
+  }, [activeTab, loadMediaList, mediaPage, searchTag, searchTitle, listFormatFilter, mediaLimit]);
 
   // Chọn / bỏ chọn 1 media
   const handleToggleSelectMedia = (id: string) => {
@@ -1856,6 +1877,15 @@ export default function AdminDashboardPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowExtensionModal(true)}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-blue-600/20 hover:bg-blue-600/35 text-xs font-semibold text-blue-300 transition-all active:scale-95 border border-blue-500/30 shadow-sm"
+            title="Tải & hướng dẫn cài Extension lưu nhanh X / Pornhub"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Extension</span>
+          </button>
           <Link
             href="/"
             target="_blank"
@@ -1873,6 +1903,13 @@ export default function AdminDashboardPage() {
           </button>
         </div>
       </header>
+
+      {showExtensionModal && (
+        <ExtensionModal
+          availableTags={availableTags}
+          onClose={() => setShowExtensionModal(false)}
+        />
+      )}
 
       {/* Navigation Tabs (Cho phép cuộn ngang mượt mà trên điện thoại hẹp) */}
       <div className="shrink-0 border-b border-white/10 bg-neutral-950 px-4 flex gap-6 text-sm font-medium overflow-x-auto no-scrollbar">
@@ -1935,10 +1972,25 @@ export default function AdminDashboardPage() {
           <List className="w-4 h-4" />
           <span>Danh sách media ({mediaTotal})</span>
         </button>
+
+        <button
+          onClick={() => setActiveTab("users")}
+          className={`py-3.5 flex items-center gap-2 border-b-2 transition whitespace-nowrap shrink-0 ${
+            activeTab === "users"
+              ? "border-white text-white font-semibold"
+              : "border-transparent text-neutral-400 hover:text-white"
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Phân quyền</span>
+        </button>
       </div>
 
       {/* Main Tab Content - Cuộn dọc mượt mà trên mọi điện thoại */}
       <main className={`flex-1 ${activeTab === "browser" ? "max-w-7xl" : "max-w-5xl"} w-full mx-auto p-4 sm:p-6 pb-32 sm:pb-16 overflow-y-auto overscroll-contain select-text`}>
+        {/* TAB PHÂN QUYỀN & TÀI KHOẢN */}
+        {activeTab === "users" && <AdminUsersTab currentUserId={user?.userId} />}
+
         {/* TAB TRÌNH DUYỆT WEB */}
         {activeTab === "browser" && (
           <div className="w-full">
@@ -3409,33 +3461,62 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
 
-              {/* Hàng tìm kiếm theo Tag & Thống kê */}
+              {/* Hàng tìm kiếm theo Tiêu đề, Tag & Thống kê */}
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-neutral-800/80">
-                <div className="relative flex-1 min-w-[220px] max-w-sm">
-                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" />
-                  <input
-                    type="text"
-                    placeholder="Lọc theo tag (ví dụ: cosplay, funny...)"
-                    value={searchTag}
-                    onChange={(e) => {
-                      setSearchTag(e.target.value);
-                      setMediaPage(1);
-                    }}
-                    className="w-full pl-9 pr-8 py-2 bg-neutral-800 border border-neutral-700 rounded-lg text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-blue-500 transition"
-                  />
-                  {searchTag && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSearchTag("");
+                <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
+                  <div className="relative flex-1 min-w-[200px] max-w-xs">
+                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" />
+                    <input
+                      type="text"
+                      placeholder="Lọc theo tiêu đề (title)..."
+                      value={searchTitle}
+                      onChange={(e) => {
+                        setSearchTitle(e.target.value);
                         setMediaPage(1);
-                        loadMediaList(1, "", listFormatFilter, mediaLimit);
                       }}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                      className="w-full pl-9 pr-8 py-2 bg-neutral-800 border border-neutral-700 rounded-lg text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-blue-500 transition"
+                    />
+                    {searchTitle && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchTitle("");
+                          setMediaPage(1);
+                          loadMediaList(1, searchTag, listFormatFilter, mediaLimit, "");
+                        }}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="relative flex-1 min-w-[200px] max-w-xs">
+                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" />
+                    <input
+                      type="text"
+                      placeholder="Lọc 1 hoặc nhiều tag (vd: cosplay, funny...)"
+                      value={searchTag}
+                      onChange={(e) => {
+                        setSearchTag(e.target.value);
+                        setMediaPage(1);
+                      }}
+                      className="w-full pl-9 pr-8 py-2 bg-neutral-800 border border-neutral-700 rounded-lg text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-blue-500 transition"
+                    />
+                    {searchTag && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchTag("");
+                          setMediaPage(1);
+                          loadMediaList(1, "", listFormatFilter, mediaLimit, searchTitle);
+                        }}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="text-xs text-neutral-400 flex items-center gap-3">
@@ -3563,6 +3644,26 @@ export default function AdminDashboardPage() {
                   <span>{isCleaningGalleries ? "Đang lọc Album..." : "Lọc ảnh nhỏ Album"}</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => setShowReplaceDomainModal(true)}
+                  className="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-neutral-200 font-medium transition flex items-center gap-1.5 active:scale-95"
+                  title="Cập nhật hàng loạt domain cho tất cả bài viết có chung tên miền"
+                >
+                  <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Đổi domain hàng loạt</span>
+                </button>
+
+                {showReplaceDomainModal && (
+                  <ReplaceDomainModal
+                    onClose={() => setShowReplaceDomainModal(false)}
+                    onSuccess={(msg) => {
+                      setBulkActionMsg({ type: "success", text: msg });
+                      loadMediaList(mediaPage, searchTag, listFormatFilter, mediaLimit, searchTitle);
+                    }}
+                  />
+                )}
+
                 {unplayableVideoIds.length > 0 && (
                   <button
                     type="button"
@@ -3633,17 +3734,18 @@ export default function AdminDashboardPage() {
             ) : mediaList.length === 0 ? (
               <div className="py-16 text-center text-neutral-500 bg-neutral-900 border border-neutral-800 rounded-xl space-y-2">
                 <p className="text-sm">Không tìm thấy media nào phù hợp với bộ lọc.</p>
-                {searchTag && (
+                {(searchTag || searchTitle) && (
                   <button
                     type="button"
                     onClick={() => {
                       setSearchTag("");
+                      setSearchTitle("");
                       setMediaPage(1);
-                      loadMediaList(1, "", listFormatFilter, mediaLimit);
+                      loadMediaList(1, "", listFormatFilter, mediaLimit, "");
                     }}
                     className="text-xs text-blue-400 underline hover:text-blue-300"
                   >
-                    Xóa từ khóa lọc tag
+                    Xóa từ khóa lọc
                   </button>
                 )}
               </div>

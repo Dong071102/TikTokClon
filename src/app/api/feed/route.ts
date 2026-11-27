@@ -1,11 +1,19 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getCurrentUser } from "@/lib/auth";
 
 export async function GET(request: Request) {
+  const user = await getCurrentUser(request);
+  if (!user) {
+    return NextResponse.json({ error: "Vui lòng đăng nhập để sử dụng" }, { status: 401 });
+  }
+
   const { searchParams } = new URL(request.url);
   const cursor = searchParams.get("cursor");
   const limit = parseInt(searchParams.get("limit") || "12", 10);
-  const tag = searchParams.get("tag");
+  const tagParam = searchParams.get("tags") || searchParams.get("tag");
+  const tagMode = (searchParams.get("tagMode") || "OR").toUpperCase() === "AND" ? "AND" : "OR";
+  const title = searchParams.get("title")?.trim() || searchParams.get("q")?.trim();
   const idsParam = searchParams.get("ids");
   const targetId = searchParams.get("id") || searchParams.get("mediaId");
   const sort = searchParams.get("sort") || "newest"; // "newest" | "oldest" | "random"
@@ -16,8 +24,14 @@ export async function GET(request: Request) {
 
   const where: any = {};
 
-  // Lọc theo danh sách ID (dành cho mục Yêu thích)
-  if (idsParam) {
+  // Lọc theo mục Yêu thích của user đang đăng nhập (hoặc danh sách ID)
+  if (searchParams.get("favoritesOnly") === "true") {
+    where.favorites = {
+      some: {
+        userId: user.userId,
+      },
+    };
+  } else if (idsParam) {
     const ids = idsParam.split(",").map((s) => s.trim()).filter(Boolean);
     where.id = { in: ids };
   }
@@ -77,14 +91,53 @@ export async function GET(request: Request) {
     }
   }
 
-  // Lọc theo Tag
-  if (tag) {
-    where.tags = {
-      some: {
-        tag: {
-          slug: tag.toLowerCase(),
+  // Lọc theo 1 hoặc nhiều Tag (gộp OR hoặc khớp tất cả AND)
+  if (tagParam) {
+    const tagSlugs = Array.from(
+      new Set(
+        tagParam
+          .split(",")
+          .map((t) => t.trim().toLowerCase().replace(/^#/, "").replace(/\s+/g, "-"))
+          .filter(Boolean)
+      )
+    );
+    if (tagSlugs.length === 1) {
+      where.tags = {
+        some: {
+          tag: {
+            slug: tagSlugs[0],
+          },
         },
-      },
+      };
+    } else if (tagSlugs.length > 1) {
+      if (tagMode === "AND") {
+        where.AND = [
+          ...(where.AND || []),
+          ...tagSlugs.map((slug) => ({
+            tags: {
+              some: {
+                tag: { slug },
+              },
+            },
+          })),
+        ];
+      } else {
+        where.tags = {
+          some: {
+            tag: {
+              slug: { in: tagSlugs },
+            },
+          },
+        };
+      }
+    }
+  }
+
+  // Lọc theo Tiêu đề (Title)
+  if (title) {
+    where.title = {
+      contains: title,
+      mode: "insensitive",
     };
   }
 
@@ -108,6 +161,7 @@ export async function GET(request: Request) {
       id: item.id,
       type: item.type,
       mediaUrl: item.mediaUrl,
+      sourceUrl: item.sourceUrl || null,
       galleryUrls: item.galleryUrls || [],
       thumbnailUrl: item.thumbnailUrl,
       title: item.title,

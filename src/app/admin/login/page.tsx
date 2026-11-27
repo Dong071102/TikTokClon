@@ -22,7 +22,7 @@ export default function AdminLoginPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ identifier, password }),
+        body: JSON.stringify({ identifier, password, requireAdmin: true }),
       });
 
       const data = await res.json();

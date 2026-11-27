@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { Play, Pause, Volume2, VolumeX, RotateCw, Maximize2, Minimize2, Heart, FastForward } from "lucide-react";
+import { Play, Pause, Volume2, VolumeX, RotateCw, Maximize2, Minimize2, Heart, FastForward, ExternalLink } from "lucide-react";
 import Hls from "hls.js";
 
 interface VideoPlayerProps {
@@ -16,6 +16,7 @@ interface VideoPlayerProps {
   initialDuration?: number | null;
   width?: number | null;
   height?: number | null;
+  sourceUrl?: string | null;
 }
 
 // Hàm format thời gian định dạng phút:giây (vd: 0:15, 1:24)
@@ -37,6 +38,7 @@ export default function VideoPlayer({
   initialDuration,
   width,
   height,
+  sourceUrl,
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -683,6 +685,20 @@ export default function VideoPlayer({
             <Maximize2 className="w-5 h-5 sm:w-6 sm:h-6" />
           )}
         </button>
+
+        {/* Nút mở link gốc bài viết */}
+        {sourceUrl && /^https?:\/\//i.test(sourceUrl) && (
+          <a
+            href={sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            title="Mở link gốc bài viết"
+            className="w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-xl hover:bg-black/75 active:scale-90 transition-all border border-white/15 shadow-xl"
+          >
+            <ExternalLink className="w-5 h-5 sm:w-6 sm:h-6" />
+          </a>
+        )}
       </div>
 
       {/* THANH TIẾN TRÌNH VIDEO (PROGRESS BAR & SCRUBBER)

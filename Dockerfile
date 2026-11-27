@@ -1,7 +1,7 @@
 # Base stage: cài đặt Node alpine nhẹ
 FROM node:20-alpine AS base
 WORKDIR /app
-RUN apk add --no-cache libc6-compat openssl
+RUN apk add --no-cache libc6-compat openssl curl
 
 # Dependencies stage
 FROM base AS deps

@@ -26,19 +26,55 @@ export async function GET(request: Request) {
   const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
   const rawLimit = searchParams.get("limit");
   const limit = rawLimit === "all" ? 1000 : Math.max(1, parseInt(rawLimit || "24", 10));
-  const tag = searchParams.get("tag");
+  const tag = searchParams.get("tags") || searchParams.get("tag");
+  const tagMode = (searchParams.get("tagMode") || "OR").toUpperCase() === "AND" ? "AND" : "OR";
+  const title = searchParams.get("title")?.trim() || searchParams.get("q")?.trim();
   const format = searchParams.get("format") || searchParams.get("type"); // "ALL" | "IMAGE" | "GALLERY" | "VIDEO" | "SMALL_IMAGE"
 
   const skip = (page - 1) * limit;
 
   const baseWhere: any = {};
   if (tag) {
-    baseWhere.tags = {
-      some: {
-        tag: {
-          slug: tag.toLowerCase(),
+    const tagSlugs = Array.from(
+      new Set(
+        tag
+          .split(",")
+          .map((t) => t.trim().toLowerCase().replace(/^#/, "").replace(/\s+/g, "-"))
+          .filter(Boolean)
+      )
+    );
+    if (tagSlugs.length === 1) {
+      baseWhere.tags = {
+        some: {
+          tag: {
+            slug: tagSlugs[0],
+          },
         },
-      },
+      };
+    } else if (tagSlugs.length > 1) {
+      if (tagMode === "AND") {
+        baseWhere.AND = tagSlugs.map((slug) => ({
+          tags: {
+            some: {
+              tag: { slug },
+            },
+          },
+        }));
+      } else {
+        baseWhere.tags = {
+          some: {
+            tag: {
+              slug: { in: tagSlugs },
+            },
+          },
+        };
+      }
+    }
+  }
+  if (title) {
+    baseWhere.title = {
+      contains: title,
+      mode: "insensitive",
     };
   }
 
@@ -272,8 +308,10 @@ async function createMediaRecord(data: any) {
         finalThumbnailUrl = finalThumbnailUrl || extracted.thumbnailUrl;
         finalTitle = finalTitle || extracted.title;
         finalIsLandscape = finalIsLandscape || extracted.isLandscape;
-        if (extracted.allMedia && extracted.allMedia.length > 0) {
-          finalGalleryUrls = extracted.allMedia.map((m) => m.mediaUrl);
+        if (finalType === "IMAGE" && extracted.allMedia && extracted.allMedia.length > 1) {
+          finalGalleryUrls = extracted.allMedia
+            .filter((m) => m.type === "IMAGE")
+            .map((m) => m.mediaUrl);
         }
       }
     } catch (err) {
@@ -395,10 +433,74 @@ export async function POST(request: Request) {
       );
     }
 
+    // Nếu lưu từ sourceUrl (như Extension gửi link X / Pornhub) mà bài có nhiều video (hoặc cả video + ảnh):
+    // tự động tách mỗi video thành 1 MediaItem riêng biệt để xem được đầy đủ tất cả các video
+    const rawMediaUrl = body.mediaUrl || "";
+    if ((!rawMediaUrl || rawMediaUrl.startsWith("blob:")) && body.sourceUrl) {
+      try {
+        const extracted = await extractMediaFromUrl(body.sourceUrl);
+        if (extracted?.allMedia && extracted.allMedia.length > 1) {
+          const videos = extracted.allMedia.filter((m) => m.type === "VIDEO");
+          const images = extracted.allMedia.filter((m) => m.type === "IMAGE");
+
+          if (videos.length > 1 || (videos.length > 0 && images.length > 0)) {
+            const baseTitle = body.title || extracted.title || "";
+            const createdItems = [];
+
+            for (let i = 0; i < videos.length; i++) {
+              const v = videos[i];
+              const vTitle =
+                videos.length > 1
+                  ? baseTitle
+                    ? `${baseTitle} (${i + 1}/${videos.length})`
+                    : `Video ${i + 1}/${videos.length}`
+                  : baseTitle;
+              const item = await createMediaRecord({
+                ...body,
+                type: "VIDEO",
+                sourceType: body.sourceType || extracted.sourceType,
+                mediaUrl: v.mediaUrl,
+                galleryUrls: [],
+                thumbnailUrl: v.thumbnailUrl || extracted.thumbnailUrl || body.thumbnailUrl,
+                title: vTitle,
+                isLandscape: body.isLandscape ?? extracted.isLandscape,
+              });
+              createdItems.push(item);
+            }
+
+            if (images.length > 0) {
+              const imgItem = await createMediaRecord({
+                ...body,
+                type: "IMAGE",
+                sourceType: body.sourceType || extracted.sourceType,
+                mediaUrl: images[0].mediaUrl,
+                galleryUrls: images.length > 1 ? images.map((im) => im.mediaUrl) : [],
+                thumbnailUrl: images[0].thumbnailUrl || images[0].mediaUrl,
+                title: baseTitle,
+              });
+              createdItems.push(imgItem);
+            }
+
+            return NextResponse.json(
+              {
+                success: true,
+                count: createdItems.length,
+                item: createdItems[0],
+                items: createdItems,
+              },
+              { headers: { "Access-Control-Allow-Origin": "*" } }
+            );
+          }
+        }
+      } catch (multiErr) {
+        console.warn("[MULTI_MEDIA_EXTRACT_WARN]", multiErr);
+      }
+    }
+
     // Lưu 1 item đơn lẻ
     const createdItem = await createMediaRecord(body);
     return NextResponse.json(
-      { success: true, item: createdItem },
+      { success: true, count: 1, item: createdItem },
       { headers: { "Access-Control-Allow-Origin": "*" } }
     );
   } catch (err: any) {

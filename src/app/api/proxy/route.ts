@@ -1,4 +1,75 @@
 import { NextRequest } from "next/server";
+import { execFile } from "child_process";
+import { prisma } from "@/lib/prisma";
+import { extractTubeMediaFromText } from "@/lib/tubeExtractor";
+
+const CURL_BIN = process.platform === "win32" ? "curl.exe" : "curl";
+
+function fetchViaCurl(
+  targetUrl: string,
+  headers: Record<string, string>
+): Promise<{ status: number; contentType: string; contentRange?: string; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    if (!/^https?:\/\//i.test(targetUrl)) {
+      return reject(new Error("Invalid URL protocol"));
+    }
+    const args = ["-sS", "-L", "-D", "-", "--max-time", "20"];
+    for (const [k, v] of Object.entries(headers)) {
+      if (v) args.push("-H", `${k}: ${v}`);
+    }
+    args.push(targetUrl);
+
+    execFile(
+      CURL_BIN,
+      args,
+      { encoding: "buffer", maxBuffer: 50 * 1024 * 1024 },
+      (err, stdout) => {
+        if (err) return reject(err);
+        const buf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
+        // Tách phần header cuối cùng (trường hợp có redirect 301/302) và body
+        const sep = Buffer.from("\r\n\r\n");
+        let headerEnd = -1;
+        let searchFrom = 0;
+        while (true) {
+          const idx = buf.indexOf(sep, searchFrom);
+          if (idx === -1) break;
+          const nextStartsHttp = buf.slice(idx + 4, idx + 9).toString("ascii") === "HTTP/";
+          headerEnd = idx;
+          if (!nextStartsHttp) break;
+          searchFrom = idx + 4;
+        }
+        if (headerEnd === -1) {
+          return resolve({ status: 200, contentType: "application/octet-stream", body: buf });
+        }
+
+        const headerText = buf.slice(0, headerEnd).toString("utf8");
+        const headerBlocks = headerText.split(/\r\n\r\n/);
+        const lastBlock = headerBlocks[headerBlocks.length - 1] || "";
+        const headerLines = lastBlock.split(/\r\n/);
+        const statusMatch = headerLines[0]?.match(/HTTP\/\S+\s+(\d{3})/);
+        const status = statusMatch ? parseInt(statusMatch[1], 10) : 200;
+
+        let contentType = "application/octet-stream";
+        let contentRange: string | undefined;
+        for (const line of headerLines.slice(1)) {
+          const colon = line.indexOf(":");
+          if (colon === -1) continue;
+          const name = line.slice(0, colon).trim().toLowerCase();
+          const val = line.slice(colon + 1).trim();
+          if (name === "content-type") contentType = val;
+          if (name === "content-range") contentRange = val;
+        }
+
+        resolve({
+          status,
+          contentType,
+          contentRange,
+          body: buf.slice(headerEnd + 4),
+        });
+      }
+    );
+  });
+}
 
 export async function OPTIONS() {
   return new Response(null, {
@@ -55,30 +126,119 @@ export async function GET(request: NextRequest) {
       // Ignore URL parsing errors
     }
 
-    const response = await fetch(url, {
-      headers: reqHeaders,
-      redirect: "follow",
-    });
+    let activeUrl = url;
+    const isTubeCdn =
+      activeUrl.includes("phncdn.com") ||
+      activeUrl.includes("pornhub.com") ||
+      activeUrl.includes("rdtcdn.com") ||
+      activeUrl.includes("ypncdn.com");
 
-    let contentType = response.headers.get("content-type") || "video/mp4";
-    const contentRange = response.headers.get("content-range");
-    const acceptRanges = response.headers.get("accept-ranges") || "bytes";
-    const contentLength = response.headers.get("content-length");
+    const upstream: {
+      status: number;
+      contentType: string;
+      contentRange: string | null;
+      acceptRanges: string;
+      contentLength: string | null;
+      bodyBuffer: Buffer | null;
+      responseStream: ReadableStream<Uint8Array> | null;
+    } = {
+      status: 200,
+      contentType: "video/mp4",
+      contentRange: null,
+      acceptRanges: "bytes",
+      contentLength: null,
+      bodyBuffer: null,
+      responseStream: null,
+    };
+
+    const loadUpstream = async (target: string) => {
+      if (isTubeCdn) {
+        try {
+          const cRes = await fetchViaCurl(target, reqHeaders);
+          upstream.status = cRes.status;
+          upstream.contentType = cRes.contentType || "video/mp4";
+          upstream.contentRange = cRes.contentRange || null;
+          upstream.contentLength = String(cRes.body.length);
+          upstream.bodyBuffer = cRes.body;
+          upstream.responseStream = null;
+          return;
+        } catch (curlErr) {
+          console.warn("[PROXY_CURL_FALLBACK_TO_FETCH]", curlErr);
+        }
+      }
+
+      const response = await fetch(target, {
+        headers: reqHeaders,
+        redirect: "follow",
+      });
+      upstream.status = response.status;
+      upstream.contentType = response.headers.get("content-type") || "video/mp4";
+      upstream.contentRange = response.headers.get("content-range");
+      upstream.acceptRanges = response.headers.get("accept-ranges") || "bytes";
+      upstream.contentLength = response.headers.get("content-length");
+      upstream.bodyBuffer = null;
+      upstream.responseStream = response.body;
+    };
+
+    await loadUpstream(activeUrl);
+
+    // Tự động làm mới token stream cho các trang tube (Pornhub, RedTube, YouPorn...) khi link hết hạn (410/403)
+    if ((upstream.status === 410 || upstream.status === 403) && isTubeCdn) {
+      try {
+        const mediaRecord = await prisma.mediaItem.findFirst({
+          where: { mediaUrl: activeUrl },
+          select: { id: true, sourceUrl: true },
+        });
+        if (mediaRecord?.sourceUrl) {
+          const pageRes = await fetch(mediaRecord.sourceUrl, {
+            headers: {
+              "User-Agent": reqHeaders["User-Agent"],
+              Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+              Cookie: "accessAgeDisclaimerPH=1",
+            },
+            redirect: "follow",
+            signal: AbortSignal.timeout(12000),
+          });
+          if (pageRes.ok) {
+            const pageHtml = await pageRes.text();
+            const refreshed = extractTubeMediaFromText(pageHtml);
+            if (refreshed?.videoUrl) {
+              activeUrl = refreshed.videoUrl;
+              prisma.mediaItem
+                .update({
+                  where: { id: mediaRecord.id },
+                  data: { mediaUrl: activeUrl },
+                })
+                .catch(() => {});
+              await loadUpstream(activeUrl);
+            }
+          }
+        }
+      } catch (refreshErr) {
+        console.warn("[PROXY_TUBE_REFRESH_WARN]", refreshErr);
+      }
+    }
+
+    let contentType = upstream.contentType;
 
     // Xử lý đặc biệt cho file playlist HLS (.m3u8):
     // Viết lại toàn bộ URI phân đoạn (kể cả tương đối và tuyệt đối) để chạy qua proxy,
     // giải quyết triệt để lỗi 404 cho phân đoạn tương đối và vượt qua rào cản CORS của CDN
     const isM3u8 =
-      url.includes(".m3u8") ||
+      activeUrl.includes(".m3u8") ||
       contentType.includes("mpegurl") ||
       contentType.includes("application/x-mpegurl");
 
     if (isM3u8) {
-      const text = await response.text();
+      const text = upstream.bodyBuffer
+        ? upstream.bodyBuffer.toString("utf8")
+        : upstream.responseStream
+        ? await new Response(upstream.responseStream).text()
+        : "";
       const lines = text.split("\n");
       const refQuery = refParam ? `&ref=${encodeURIComponent(refParam)}` : "";
       const rewritten = lines
-        .map((line) => {
+        .map((line: string) => {
           const trimmed = line.trim();
           if (!trimmed) return line;
 
@@ -86,9 +246,9 @@ export async function GET(request: NextRequest) {
           if (trimmed.startsWith("#")) {
             // Viết lại URI trong EXT-X-KEY hoặc EXT-X-MAP
             if (trimmed.includes('URI="')) {
-              return trimmed.replace(/URI="([^"]+)"/g, (_, uri) => {
+              return trimmed.replace(/URI="([^"]+)"/g, (_: string, uri: string) => {
                 try {
-                  const absolute = new URL(uri, url).toString();
+                  const absolute = new URL(uri, activeUrl).toString();
                   return `URI="/api/proxy?url=${encodeURIComponent(absolute)}${refQuery}&_v=2"`;
                 } catch {
                   return `URI="${uri}"`;
@@ -98,9 +258,9 @@ export async function GET(request: NextRequest) {
             return line;
           }
 
-          // Dòng chứa URL phân đoạn (.ts / .png) hoặc playlist con
+          // Dòng chứa URL phân đoạn (.ts / .png / .m4s) hoặc playlist con
           try {
-            const absolute = new URL(trimmed, url).toString();
+            const absolute = new URL(trimmed, activeUrl).toString();
             return `/api/proxy?url=${encodeURIComponent(absolute)}${refQuery}&_v=2`;
           } catch {
             return line;
@@ -109,7 +269,7 @@ export async function GET(request: NextRequest) {
         .join("\n");
 
       return new Response(rewritten, {
-        status: response.status,
+        status: upstream.status,
         headers: {
           "Content-Type": "application/vnd.apple.mpegurl",
           "Access-Control-Allow-Origin": "*",
@@ -124,9 +284,10 @@ export async function GET(request: NextRequest) {
 
     // Nếu là phân đoạn video TS bị ngụy trang thành .png, .jpg (chuẩn các web phim sex/streaming)
     if (
-      url.includes(".ts") ||
-      /\bIMG_.*_\d+\.(png|jpg|bin)\b/i.test(url) ||
-      (contentType.startsWith("image/") && url.includes(".png") && (url.includes("cdn-") || url.includes("_vid.")))
+      activeUrl.includes(".ts") ||
+      /\bIMG_.*_\d+\.(png|jpg|bin)\b/i.test(activeUrl) ||
+      (Boolean(range) && activeUrl.includes(".png")) ||
+      (contentType.startsWith("image/") && activeUrl.includes(".png") && (activeUrl.includes("cdn-") || activeUrl.includes("_vid.")))
     ) {
       contentType = "video/mp2t";
     }
@@ -138,18 +299,18 @@ export async function GET(request: NextRequest) {
       "Access-Control-Allow-Headers": "Range, Content-Range, Content-Type",
       "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges",
       "Cache-Control": "public, max-age=604800, stale-while-revalidate=86400",
-      "Accept-Ranges": acceptRanges,
+      "Accept-Ranges": upstream.acceptRanges,
     };
 
-    if (contentRange) {
-      outHeaders["Content-Range"] = contentRange;
+    if (upstream.contentRange) {
+      outHeaders["Content-Range"] = upstream.contentRange;
     }
-    if (contentLength) {
-      outHeaders["Content-Length"] = contentLength;
+    if (upstream.contentLength) {
+      outHeaders["Content-Length"] = upstream.contentLength;
     }
 
-    return new Response(response.body, {
-      status: response.status,
+    return new Response(upstream.bodyBuffer ? new Uint8Array(upstream.bodyBuffer) : upstream.responseStream, {
+      status: upstream.status,
       headers: outHeaders,
     });
   } catch (err: any) {

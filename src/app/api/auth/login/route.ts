@@ -3,9 +3,19 @@ import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
 import { signToken, ensureDefaultAdmin } from "@/lib/auth";
 
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+};
+
+export async function OPTIONS() {
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
+}
+
 export async function POST(request: Request) {
   try {
-    const { identifier, password } = await request.json();
+    const { identifier, password, requireAdmin } = await request.json();
 
     if (!identifier || !password) {
       return NextResponse.json({ error: "Vui lòng nhập tài khoản và mật khẩu" }, { status: 400 });
@@ -14,31 +24,44 @@ export async function POST(request: Request) {
     // Đảm bảo admin mặc định đã tồn tại
     await ensureDefaultAdmin();
 
-    const admin = await prisma.adminUser.findFirst({
+    const user = await prisma.adminUser.findFirst({
       where: {
         OR: [{ email: identifier.trim() }, { username: identifier.trim() }],
       },
     });
 
-    if (!admin) {
+    if (!user) {
       return NextResponse.json({ error: "Tài khoản hoặc mật khẩu không chính xác" }, { status: 401 });
     }
 
-    const isValid = await bcrypt.compare(password, admin.password);
+    if (!user.isActive) {
+      return NextResponse.json({ error: "Tài khoản của bạn đã bị khóa bởi quản trị viên" }, { status: 403 });
+    }
+
+    const isValid = await bcrypt.compare(password, user.password);
     if (!isValid) {
       return NextResponse.json({ error: "Tài khoản hoặc mật khẩu không chính xác" }, { status: 401 });
     }
 
+    if (requireAdmin && user.role !== "ADMIN") {
+      return NextResponse.json({ error: "Tài khoản này không có quyền truy cập trang Quản trị" }, { status: 403 });
+    }
+
     const token = signToken({
-      userId: admin.id,
-      email: admin.email,
-      username: admin.username,
+      userId: user.id,
+      email: user.email,
+      username: user.username,
+      role: user.role as "ADMIN" | "CLIENT",
     });
 
-    const response = NextResponse.json({
-      success: true,
-      user: { id: admin.id, email: admin.email, username: admin.username },
-    });
+    const response = NextResponse.json(
+      {
+        success: true,
+        token,
+        user: { id: user.id, email: user.email, username: user.username, role: user.role },
+      },
+      { headers: CORS_HEADERS }
+    );
 
     const isHttps =
       request.headers.get("x-forwarded-proto") === "https" ||

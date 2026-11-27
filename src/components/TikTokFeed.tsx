@@ -22,6 +22,10 @@ import {
   Film,
   Layers,
   Image as ImageIcon,
+  Search,
+  LogOut,
+  User as UserIcon,
+  Plus,
 } from "lucide-react";
 import Link from "next/link";
 
@@ -32,6 +36,7 @@ interface MediaItem {
   originalId?: string; // ID bài viết gốc nếu là ảnh được tách từ Gallery
   type: "IMAGE" | "VIDEO";
   mediaUrl: string;
+  sourceUrl?: string | null;
   galleryUrls?: string[];
   thumbnailUrl?: string;
   title?: string;
@@ -126,24 +131,47 @@ interface TagItem {
   count: number;
 }
 
-export default function TikTokFeed() {
+interface CurrentUser {
+  userId: string;
+  username: string;
+  email: string;
+  role: "ADMIN" | "CLIENT";
+}
+
+export default function TikTokFeed({
+  currentUser,
+  initialFavorites = [],
+}: {
+  currentUser: CurrentUser;
+  initialFavorites?: string[];
+}) {
   const [items, setItems] = useState<MediaItem[]>([]);
   const [basePool, setBasePool] = useState<MediaItem[]>([]); // Lưu pool gốc để loop vô tận
   const [activeIndex, setActiveIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(true);
-  const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [activeTags, setActiveTags] = useState<string[]>([]);
+  const [tagMode, setTagMode] = useState<"OR" | "AND">("OR");
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
-  const [favorites, setFavorites] = useState<string[]>([]);
+  const [favorites, setFavorites] = useState<string[]>(initialFavorites);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [allTags, setAllTags] = useState<TagItem[]>([]);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
 
-  // Bộ lọc Sắp xếp & Thời gian
+  // Bộ lọc Sắp xếp & Thời gian & Tiêu đề
   const [sortMode, setSortMode] = useState<"random" | "newest" | "oldest">("random");
   const [datePreset, setDatePreset] = useState<"all" | "today" | "7days" | "30days" | "custom">("all");
   const [startDate, setStartDate] = useState<string>("");
   const [endDate, setEndDate] = useState<string>("");
+  const [titleQuery, setTitleQuery] = useState<string>("");
+  const [activeTitle, setActiveTitle] = useState<string>("");
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setActiveTitle(titleQuery.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [titleQuery]);
 
   // Bộ lọc Định dạng nội dung (Video / Album / Ảnh đơn)
   const [selectedFormats, setSelectedFormats] = useState<MediaFormat[]>(["VIDEO", "GALLERY", "IMAGE"]);
@@ -156,19 +184,82 @@ export default function TikTokFeed() {
     title?: string;
   } | null>(null);
 
+  // Thêm / sửa tag nhanh trực tiếp trên Client (chỉ dành cho tài khoản ADMIN)
+  const [quickTagTarget, setQuickTagTarget] = useState<{
+    id: string;
+    title?: string;
+    tags: string[];
+  } | null>(null);
+  const [quickTagInput, setQuickTagInput] = useState("");
+  const [isSavingQuickTag, setIsSavingQuickTag] = useState(false);
+
+  const saveQuickTags = async (targetId: string, nextTags: string[]) => {
+    const cleanTags = Array.from(
+      new Set(nextTags.map((t) => t.trim().replace(/^#/, "")).filter(Boolean))
+    );
+    setIsSavingQuickTag(true);
+    try {
+      const res = await fetch("/api/admin/media", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          ids: [targetId],
+          tags: cleanTags,
+          mode: "REPLACE",
+        }),
+      });
+      if (!res.ok) throw new Error("Không thể cập nhật tag");
+
+      setItems((prev) =>
+        prev.map((it) =>
+          (it.originalId || it.id) === targetId ? { ...it, tags: cleanTags } : it
+        )
+      );
+      setBasePool((prev) =>
+        prev.map((it) => (it.id === targetId ? { ...it, tags: cleanTags } : it))
+      );
+      setQuickTagTarget((prev) => (prev && prev.id === targetId ? { ...prev, tags: cleanTags } : prev));
+      loadTags();
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsSavingQuickTag(false);
+    }
+  };
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
 
-  // Đọc danh sách Yêu thích & Cài đặt Trộn Gallery từ LocalStorage
+  // Đồng bộ Yêu thích cũ từ LocalStorage (nếu có) lên DB & đọc cài đặt Trộn Gallery
   useEffect(() => {
     try {
-      const stored = localStorage.getItem("tiktok_clone_favorites");
-      if (stored) {
-        setFavorites(JSON.parse(stored));
-      }
       const storedMix = localStorage.getItem("tiktok_clone_mix_gallery");
       if (storedMix !== null) {
         setMixGallery(storedMix === "true");
+      }
+
+      const legacyFavsRaw = localStorage.getItem("tiktok_clone_favorites");
+      if (legacyFavsRaw) {
+        const legacyIds = JSON.parse(legacyFavsRaw);
+        if (Array.isArray(legacyIds) && legacyIds.length > 0) {
+          fetch("/api/favorites", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ syncIds: legacyIds }),
+          })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
+              if (data?.favoriteIds) {
+                setFavorites(data.favoriteIds);
+                localStorage.removeItem("tiktok_clone_favorites");
+              }
+            })
+            .catch(() => {});
+        } else {
+          localStorage.removeItem("tiktok_clone_favorites");
+        }
       }
     } catch (e) {
       console.error(e);
@@ -187,23 +278,47 @@ export default function TikTokFeed() {
     });
   };
 
-  // Chuyển đổi Yêu thích (Favorite) - Hỗ trợ cả ID bài viết gốc của Album
-  const toggleFavorite = (id: string, originalId?: string) => {
+  // Chuyển đổi Yêu thích (Favorite) - Lưu bền vững vào DB theo tài khoản người dùng
+  const toggleFavorite = async (id: string, originalId?: string) => {
     const targetId = originalId || id;
-    setFavorites((prev) => {
-      const next = prev.includes(targetId) ? prev.filter((item) => item !== targetId) : [...prev, targetId];
-      try {
-        localStorage.setItem("tiktok_clone_favorites", JSON.stringify(next));
-      } catch (e) {
-        console.error(e);
-      }
-      return next;
-    });
+    const wasFavorite = favorites.includes(targetId);
 
-    // Nếu người dùng đang lọc riêng "Mục yêu thích" và bỏ tim bài viết này, loại bỏ bài khỏi danh sách xem
-    if (showFavoritesOnly) {
+    // Cập nhật giao diện ngay lập tức (Optimistic UI)
+    setFavorites((prev) =>
+      wasFavorite ? prev.filter((item) => item !== targetId) : [...prev, targetId]
+    );
+
+    if (showFavoritesOnly && wasFavorite) {
       setItems((prev) => prev.filter((item) => item.id !== id && item.originalId !== targetId));
       setBasePool((prev) => prev.filter((item) => item.id !== targetId));
+    }
+
+    try {
+      const res = await fetch("/api/favorites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ mediaItemId: targetId }),
+      });
+
+      if (res.status === 401) {
+        window.location.href = "/login";
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error("Không thể lưu yêu thích");
+      }
+    } catch (err) {
+      console.error(err);
+      // Hoàn tác nếu lưu thất bại
+      setFavorites((prev) =>
+        wasFavorite
+          ? prev.includes(targetId)
+            ? prev
+            : [...prev, targetId]
+          : prev.filter((item) => item !== targetId)
+      );
     }
   };
 
@@ -218,7 +333,7 @@ export default function TikTokFeed() {
   // Tải danh sách media từ API
   const loadMedia = useCallback(
     async (
-      tag: string | null = null,
+      tags: string[] = [],
       favOnly = false,
       favList: string[] = [],
       sort: "random" | "newest" | "oldest" = "random",
@@ -227,7 +342,9 @@ export default function TikTokFeed() {
       formats: MediaFormat[] = ["VIDEO", "GALLERY", "IMAGE"],
       cursor: string | null = null,
       append = false,
-      targetId: string | null = null
+      targetId: string | null = null,
+      title = "",
+      tMode: "OR" | "AND" = "OR"
     ) => {
       // Nếu đang lọc mục yêu thích mà danh sách rỗng
       if (favOnly && favList.length === 0) {
@@ -242,8 +359,12 @@ export default function TikTokFeed() {
         const params = new URLSearchParams();
         params.set("limit", "12");
         params.set("sort", sort);
-        if (tag) params.set("tag", tag);
-        if (favOnly && favList.length > 0) params.set("ids", favList.join(","));
+        if (tags.length > 0) {
+          params.set("tags", tags.join(","));
+          params.set("tagMode", tMode);
+        }
+        if (title) params.set("title", title);
+        if (favOnly) params.set("favoritesOnly", "true");
         if (sDate) params.set("startDate", sDate);
         if (eDate) params.set("endDate", eDate);
         if (formats.length > 0 && formats.length < 3) {
@@ -255,6 +376,10 @@ export default function TikTokFeed() {
         params.set("mixGallery", mixGallery ? "true" : "false");
 
         const res = await fetch(`/api/feed?${params.toString()}`);
+        if (res.status === 401) {
+          window.location.href = "/login";
+          return;
+        }
         if (!res.ok) throw new Error("Lỗi tải dữ liệu feed");
         const data = await res.json();
 
@@ -305,7 +430,7 @@ export default function TikTokFeed() {
     }
 
     loadMedia(
-      activeTag,
+      activeTags,
       showFavoritesOnly,
       favorites,
       sortMode,
@@ -314,11 +439,13 @@ export default function TikTokFeed() {
       selectedFormats,
       null,
       false,
-      initialTargetId
+      initialTargetId,
+      activeTitle,
+      tagMode
     );
     loadTags();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTag, showFavoritesOnly, sortMode, startDate, endDate, selectedFormats, mixGallery, loadMedia]);
+  }, [activeTags, tagMode, activeTitle, showFavoritesOnly, sortMode, startDate, endDate, selectedFormats, mixGallery, loadMedia]);
 
   // Cuộn vô tận không bao giờ hết (Endless Infinite Scroll / Loop):
   // Khi cuộn gần đến cuối danh sách (còn 2-3 bài), tự động nạp tiếp hoặc loop lại
@@ -328,7 +455,7 @@ export default function TikTokFeed() {
     // Trường hợp 1: Còn cursor tiếp theo hoặc đang ở chế độ random
     if (nextCursor) {
       loadMedia(
-        activeTag,
+        activeTags,
         showFavoritesOnly,
         favorites,
         sortMode,
@@ -336,7 +463,10 @@ export default function TikTokFeed() {
         endDate,
         selectedFormats,
         nextCursor,
-        true
+        true,
+        null,
+        activeTitle,
+        tagMode
       );
       return;
     }
@@ -351,7 +481,7 @@ export default function TikTokFeed() {
       const withNewKeys = attachFeedKeys(processedLooped);
       setItems((prev) => [...prev, ...withNewKeys]);
     }
-  }, [isLoading, items.length, nextCursor, basePool, sortMode, activeTag, showFavoritesOnly, favorites, startDate, endDate, selectedFormats, mixGallery, loadMedia]);
+  }, [isLoading, items.length, nextCursor, basePool, sortMode, activeTags, tagMode, activeTitle, showFavoritesOnly, favorites, startDate, endDate, selectedFormats, mixGallery, loadMedia]);
 
   // Intersection Observer theo dõi vị trí bài viết đang xem
   useEffect(() => {
@@ -447,9 +577,22 @@ export default function TikTokFeed() {
     return labels.join(" + ");
   };
 
+  // Chọn / bỏ chọn nhiều tag cùng lúc (Multi-select)
+  const handleToggleTag = (slug: string) => {
+    const clean = slug.toLowerCase().trim().replace(/\s+/g, "-");
+    if (!clean) return;
+    setShowFavoritesOnly(false);
+    setActiveTags((prev) =>
+      prev.includes(clean) ? prev.filter((t) => t !== clean) : [...prev, clean]
+    );
+  };
+
   // Đặt lại toàn bộ bộ lọc
   const handleResetAllFilters = () => {
-    setActiveTag(null);
+    setActiveTags([]);
+    setTagMode("OR");
+    setTitleQuery("");
+    setActiveTitle("");
     setShowFavoritesOnly(false);
     setSortMode("random");
     setDatePreset("all");
@@ -461,12 +604,16 @@ export default function TikTokFeed() {
   // Kiểm tra xem có bộ lọc nào đang được kích hoạt không
   const isAllFormats = selectedFormats.length === 3;
   const hasActiveFilter = Boolean(
-    activeTag || showFavoritesOnly || startDate || endDate || sortMode !== "random" || !isAllFormats
+    activeTags.length > 0 || activeTitle || showFavoritesOnly || startDate || endDate || sortMode !== "random" || !isAllFormats
   );
 
   // Phím tắt bàn phím
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+        return;
+      }
       if (e.key === "ArrowDown") {
         e.preventDefault();
         const next = Math.min(activeIndex + 1, items.length - 1);
@@ -503,18 +650,38 @@ export default function TikTokFeed() {
             </div>
           )}
 
-          {activeTag && (
-            <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 backdrop-blur-xl text-white text-xs font-medium border border-white/15 shadow-lg">
-              <span>#{activeTag}</span>
+          {activeTitle && (
+            <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 backdrop-blur-xl text-white text-xs font-medium border border-white/15 shadow-lg max-w-[200px]">
+              <Search className="w-3 h-3 text-neutral-300 shrink-0" />
+              <span className="truncate">{activeTitle}</span>
               <button
-                onClick={() => setActiveTag(null)}
+                onClick={() => {
+                  setTitleQuery("");
+                  setActiveTitle("");
+                }}
+                className="hover:bg-white/20 rounded-full p-0.5 transition active:scale-90 shrink-0"
+                title="Bỏ lọc tiêu đề"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {activeTags.map((tagSlug) => (
+            <div
+              key={tagSlug}
+              className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 backdrop-blur-xl text-white text-xs font-medium border border-white/15 shadow-lg"
+            >
+              <span>#{tagSlug}</span>
+              <button
+                onClick={() => handleToggleTag(tagSlug)}
                 className="hover:bg-white/20 rounded-full p-0.5 transition active:scale-90"
                 title="Bỏ lọc tag này"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-          )}
+          ))}
 
           {showFavoritesOnly && (
             <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/20 backdrop-blur-xl text-rose-300 text-xs font-semibold border border-rose-500/30 shadow-lg">
@@ -620,12 +787,12 @@ export default function TikTokFeed() {
               <>
                 <p className="text-lg font-medium mb-2">Không tìm thấy bài viết hoặc video phù hợp.</p>
                 <p className="text-sm text-white/40 mb-4">
-                  {startDate || endDate || activeTag || selectedFormats.length < 3
-                    ? "Hãy thử xoá bộ lọc ngày, tag hoặc định dạng để xem thêm bài viết."
+                  {startDate || endDate || activeTags.length > 0 || activeTitle || selectedFormats.length < 3
+                    ? "Hãy thử xoá bộ lọc tiêu đề, ngày, tag hoặc định dạng để xem thêm bài viết."
                     : "Vui lòng vào trang quản trị để thêm link từ X hoặc tải lên video/ảnh."}
                 </p>
                 <div className="flex gap-2">
-                  {(startDate || endDate || activeTag || selectedFormats.length < 3) && (
+                  {(startDate || endDate || activeTags.length > 0 || activeTitle || selectedFormats.length < 3) && (
                     <button
                       onClick={handleResetAllFilters}
                       className="px-4 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white text-sm font-medium transition"
@@ -633,12 +800,14 @@ export default function TikTokFeed() {
                       Đặt lại bộ lọc
                     </button>
                   )}
-                  <Link
-                    href="/admin"
-                    className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium transition text-sm"
-                  >
-                    Đến trang Admin
-                  </Link>
+                  {currentUser.role === "ADMIN" && (
+                    <Link
+                      href="/admin"
+                      className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium transition text-sm"
+                    >
+                      Đến trang Admin
+                    </Link>
+                  )}
                 </div>
               </>
             )}
@@ -672,6 +841,7 @@ export default function TikTokFeed() {
                     initialDuration={item.duration}
                     width={item.width}
                     height={item.height}
+                    sourceUrl={item.sourceUrl}
                   />
                 ) : item.galleryUrls && item.galleryUrls.length > 1 && !item.isFromGallery ? (
                   <GalleryViewer
@@ -680,6 +850,7 @@ export default function TikTokFeed() {
                     isActive={idx === activeIndex}
                     isFavorite={favorites.includes(item.originalId || item.id)}
                     onToggleFavorite={() => toggleFavorite(item.id, item.originalId)}
+                    sourceUrl={item.sourceUrl}
                   />
                 ) : (
                   <ImageViewer
@@ -688,6 +859,7 @@ export default function TikTokFeed() {
                     isActive={idx === activeIndex}
                     isFavorite={favorites.includes(item.originalId || item.id)}
                     onToggleFavorite={() => toggleFavorite(item.id, item.originalId)}
+                    sourceUrl={item.sourceUrl}
                   />
                 )
               ) : (
@@ -709,12 +881,21 @@ export default function TikTokFeed() {
                 <TagOverlay
                   title={item.title}
                   tags={item.tags}
-                  activeTag={activeTag}
-                  onSelectTag={(tag) => {
-                    setShowFavoritesOnly(false);
-                    setActiveTag(tag);
-                  }}
+                  activeTags={activeTags}
+                  onToggleTag={handleToggleTag}
                   onOpenTagDrawer={() => setIsMenuOpen(true)}
+                  onQuickAddTag={
+                    currentUser.role === "ADMIN"
+                      ? () => {
+                          setQuickTagInput("");
+                          setQuickTagTarget({
+                            id: item.originalId || item.id,
+                            title: item.title,
+                            tags: item.tags || [],
+                          });
+                        }
+                      : undefined
+                  }
                   isFromGallery={item.isFromGallery}
                   galleryIndex={item.galleryIndex}
                   galleryTotal={item.galleryTotal}
@@ -772,6 +953,42 @@ export default function TikTokFeed() {
 
             {/* Nội dung menu cuộn được */}
             <div className="flex-1 overflow-y-auto space-y-5 pr-1 no-scrollbar">
+              {/* 0. LỌC THEO TIÊU ĐỀ (TITLE) */}
+              <div>
+                <span className="block text-[11px] font-semibold text-neutral-400 uppercase tracking-wider mb-2">
+                  Tìm theo tiêu đề
+                </span>
+                <div className="relative">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    placeholder="Nhập từ khóa tiêu đề..."
+                    value={titleQuery}
+                    onChange={(e) => setTitleQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        setActiveTitle(titleQuery.trim());
+                        setIsMenuOpen(false);
+                      }
+                    }}
+                    className="w-full pl-9 pr-9 py-2.5 bg-neutral-900 border border-white/15 rounded-xl text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-white transition"
+                  />
+                  {titleQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTitleQuery("");
+                        setActiveTitle("");
+                      }}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-neutral-400 hover:text-white hover:bg-white/10 transition"
+                      title="Xoá từ khóa"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
               {/* 1. BỘ LỌC ĐỊNH DẠNG NỘI DUNG */}
               <div>
                 <div className="flex items-center justify-between mb-2.5">
@@ -988,22 +1205,46 @@ export default function TikTokFeed() {
 
               {/* 4. MỤC YÊU THÍCH & DANH SÁCH TAGS */}
               <div className="pt-3 border-t border-white/10">
-                <div className="flex items-center justify-between mb-2.5">
+                <div className="flex items-center justify-between mb-2.5 gap-2">
                   <span className="text-[11px] font-semibold text-neutral-400 uppercase tracking-wider">
-                    Chủ đề & Yêu thích
+                    Chủ đề & Yêu thích {activeTags.length > 0 ? `(${activeTags.length} tag)` : ""}
                   </span>
+                  {activeTags.length > 1 && (
+                    <div className="inline-flex rounded-lg bg-neutral-900 border border-white/10 p-0.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setTagMode("OR")}
+                        className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                          tagMode === "OR" ? "bg-white text-black" : "text-neutral-400 hover:text-white"
+                        }`}
+                        title="Hiện bài có ít nhất 1 trong các tag đã chọn"
+                      >
+                        Gộp (OR)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTagMode("AND")}
+                        className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                          tagMode === "AND" ? "bg-white text-black" : "text-neutral-400 hover:text-white"
+                        }`}
+                        title="Chỉ hiện bài có đủ tất cả các tag đã chọn"
+                      >
+                        Tất cả (AND)
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex gap-2 mb-3">
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveTag(null);
+                      setActiveTags([]);
                       setShowFavoritesOnly(false);
                       setIsMenuOpen(false);
                     }}
                     className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold transition-all border active:scale-95 ${
-                      activeTag === null && !showFavoritesOnly
+                      activeTags.length === 0 && !showFavoritesOnly
                         ? "bg-white text-black font-bold border-white shadow-sm"
                         : "bg-neutral-900 border-white/10 text-neutral-300 hover:bg-neutral-800"
                     }`}
@@ -1015,7 +1256,7 @@ export default function TikTokFeed() {
                     type="button"
                     onClick={() => {
                       setShowFavoritesOnly(true);
-                      setActiveTag(null);
+                      setActiveTags([]);
                       setIsMenuOpen(false);
                     }}
                     className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all border active:scale-95 ${
@@ -1029,24 +1270,20 @@ export default function TikTokFeed() {
                   </button>
                 </div>
 
-                {/* Danh sách Tags */}
+                {/* Danh sách Tags (cho phép chọn gộp nhiều tag) */}
                 <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto no-scrollbar p-2.5 bg-neutral-900/60 rounded-2xl border border-white/10">
                   {allTags.length === 0 ? (
                     <div className="text-xs text-neutral-500 italic p-2">Chưa có tag nào được tạo.</div>
                   ) : (
                     allTags.map((t, idx) => {
                       const isTop5 = idx < 5;
-                      const isSelected = activeTag === t.slug && !showFavoritesOnly;
+                      const isSelected = activeTags.includes(t.slug) && !showFavoritesOnly;
 
                       return (
                         <button
                           key={t.id}
                           type="button"
-                          onClick={() => {
-                            setActiveTag(t.slug);
-                            setShowFavoritesOnly(false);
-                            setIsMenuOpen(false);
-                          }}
+                          onClick={() => handleToggleTag(t.slug)}
                           className={`px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 border transition-all active:scale-95 ${
                             isSelected
                               ? "bg-white border-white text-black font-semibold shadow-sm"
@@ -1072,28 +1309,60 @@ export default function TikTokFeed() {
                 </div>
               </div>
 
-              {/* 5. TRANG QUẢN TRỊ ADMIN */}
-              <div className="pt-3 border-t border-white/10">
-                <Link
-                  href="/admin"
-                  onClick={() => setIsMenuOpen(false)}
-                  className="flex items-center justify-between p-3.5 rounded-2xl bg-neutral-900/90 hover:bg-neutral-900 border border-white/10 hover:border-white/25 transition group"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="p-2 rounded-xl bg-white/10 text-white group-hover:bg-white group-hover:text-black transition">
-                      <Lock className="w-4 h-4" />
+              {/* 5. TÀI KHOẢN & QUẢN TRỊ ADMIN */}
+              <div className="pt-3 border-t border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-neutral-900/90 border border-white/10">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-2 rounded-xl bg-white/10 text-white shrink-0">
+                      <UserIcon className="w-4 h-4" />
                     </div>
-                    <div>
-                      <div className="text-xs font-semibold text-white">
-                        Trang Quản trị Admin
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                        <span className="truncate">{currentUser.username}</span>
+                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-white/15 text-neutral-200 font-semibold shrink-0">
+                          {currentUser.role}
+                        </span>
                       </div>
-                      <div className="text-[11px] text-neutral-400 mt-0.5">
-                        Bóc tách URL, quét media, sửa tag và dọn dẹp hệ thống
+                      <div className="text-[11px] text-neutral-400 truncate mt-0.5">
+                        {currentUser.email}
                       </div>
                     </div>
                   </div>
-                  <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-white transition shrink-0" />
-                </Link>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await fetch("/api/auth/logout", { method: "POST" });
+                      window.location.href = "/login";
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-red-500/20 text-neutral-200 hover:text-red-300 border border-white/10 text-xs font-semibold flex items-center gap-1.5 transition shrink-0"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Đăng xuất</span>
+                  </button>
+                </div>
+
+                {currentUser.role === "ADMIN" && (
+                  <Link
+                    href="/admin"
+                    onClick={() => setIsMenuOpen(false)}
+                    className="flex items-center justify-between p-3.5 rounded-2xl bg-neutral-900/90 hover:bg-neutral-900 border border-white/10 hover:border-white/25 transition group"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="p-2 rounded-xl bg-white/10 text-white group-hover:bg-white group-hover:text-black transition">
+                        <Lock className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-semibold text-white">
+                          Trang Quản trị Admin
+                        </div>
+                        <div className="text-[11px] text-neutral-400 mt-0.5">
+                          Bóc tách URL, quét media, phân quyền và quản lý hệ thống
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-white transition shrink-0" />
+                  </Link>
+                )}
               </div>
             </div>
 
@@ -1115,6 +1384,141 @@ export default function TikTokFeed() {
               >
                 <span>Áp dụng & Đóng</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL THÊM / SỬA TAG NHANH CHO ADMIN */}
+      {quickTagTarget && currentUser.role === "ADMIN" && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setQuickTagTarget(null)}
+        >
+          <div
+            className="w-full max-w-md bg-neutral-950 border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4 max-h-[80vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
+                  <TagIcon className="w-4 h-4 text-blue-400" />
+                  <span>Gắn tag nhanh (Admin)</span>
+                </h3>
+                {quickTagTarget.title && (
+                  <p className="text-[11px] text-neutral-400 truncate mt-0.5">{quickTagTarget.title}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickTagTarget(null)}
+                className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 text-neutral-400 hover:text-white transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Nhập tag mới */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const added = quickTagInput
+                  .split(",")
+                  .map((s) => s.trim().replace(/^#/, ""))
+                  .filter(Boolean);
+                if (added.length === 0) return;
+                setQuickTagInput("");
+                saveQuickTags(quickTagTarget.id, [...quickTagTarget.tags, ...added]);
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                placeholder="Nhập tag mới (cách nhau bằng dấu phẩy)..."
+                value={quickTagInput}
+                onChange={(e) => setQuickTagInput(e.target.value)}
+                disabled={isSavingQuickTag}
+                className="flex-1 px-3.5 py-2 bg-neutral-900 border border-white/15 rounded-xl text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-blue-500"
+              />
+              <button
+                type="submit"
+                disabled={isSavingQuickTag || !quickTagInput.trim()}
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1 transition shrink-0"
+              >
+                {isSavingQuickTag ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                <span>Thêm</span>
+              </button>
+            </form>
+
+            {/* Tag hiện có trên bài */}
+            <div>
+              <span className="block text-[10px] font-semibold text-neutral-400 uppercase tracking-wider mb-1.5">
+                Tag của bài viết ({quickTagTarget.tags.length})
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {quickTagTarget.tags.length === 0 ? (
+                  <span className="text-xs text-neutral-500 italic">Chưa có tag nào</span>
+                ) : (
+                  quickTagTarget.tags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="px-2.5 py-1 rounded-full bg-white text-black text-xs font-semibold inline-flex items-center gap-1"
+                    >
+                      <span>#{tag}</span>
+                      <button
+                        type="button"
+                        disabled={isSavingQuickTag}
+                        onClick={() =>
+                          saveQuickTags(
+                            quickTagTarget.id,
+                            quickTagTarget.tags.filter((t) => t !== tag)
+                          )
+                        }
+                        className="hover:bg-black/15 rounded-full p-0.5 transition"
+                        title="Gỡ tag này"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Chọn nhanh từ danh sách tag có sẵn */}
+            <div className="flex-1 overflow-y-auto no-scrollbar">
+              <span className="block text-[10px] font-semibold text-neutral-400 uppercase tracking-wider mb-1.5">
+                Chọn nhanh tag có sẵn
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {allTags.map((t) => {
+                  const hasTag = quickTagTarget.tags.some(
+                    (existing) => existing.toLowerCase() === t.name.toLowerCase()
+                  );
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      disabled={isSavingQuickTag}
+                      onClick={() => {
+                        const next = hasTag
+                          ? quickTagTarget.tags.filter(
+                              (existing) => existing.toLowerCase() !== t.name.toLowerCase()
+                            )
+                          : [...quickTagTarget.tags, t.name];
+                        saveQuickTags(quickTagTarget.id, next);
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition active:scale-95 ${
+                        hasTag
+                          ? "bg-blue-600 border-blue-400 text-white font-semibold"
+                          : "bg-neutral-900 border-white/10 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                      }`}
+                    >
+                      #{t.name}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>

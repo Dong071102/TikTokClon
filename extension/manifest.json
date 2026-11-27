@@ -1,13 +1,20 @@
 {
   "manifest_version": 3,
-  "name": "TikTokClone Quick Saver",
-  "version": "1.0",
-  "description": "Dí nút để xòe 5-10 tag và kéo ngón tay/chuột để lưu nhanh video, ảnh từ X (Twitter), Pornhub, Reddit về TikTokClone",
-  "permissions": ["activeTab"],
-  "host_permissions": ["<all_urls>", "http://localhost:6789/*"],
+  "name": "TikTokMedia Quick Crawler",
+  "version": "2.1.0",
+  "description": "Lưu nhanh video và hình ảnh từ X (Twitter), Pornhub và mọi trang web về server TikTokMedia với vòng chọn tag nhanh.",
+  "permissions": ["storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "TikTokMedia Quick Crawler"
+  },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
+      "matches": ["http://*/*", "https://*/*"],
       "js": ["content.js"],
       "run_at": "document_idle"
     }

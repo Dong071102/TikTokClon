@@ -1,4 +1,6 @@
+import crypto from "crypto";
 import { extractTubeMediaFromText } from "./tubeExtractor";
+import { extractTwitterMedia, extractTikTokMedia } from "./extractor";
 
 export interface ScrapedMediaItem {
   id: string;
@@ -215,6 +217,368 @@ async function scrapeLeakGallery(
   }
 }
 
+// Giải mã luồng HLS từ embed player dạng x.haiten.org/watch?v=<uuid> (AES-256-CTR qua x.mimix.cc)
+async function extractHaitenEmbedVideo(
+  embedUrl: string,
+  fallbackTitle?: string,
+  fallbackPoster?: string
+): Promise<{ videoUrl: string; title?: string; thumbnailUrl?: string } | null> {
+  try {
+    const parsedEmbed = new URL(embedUrl);
+    const videoId = parsedEmbed.searchParams.get("v")?.trim();
+    if (!videoId) return null;
+
+    const streamRes = await fetch(`https://x.mimix.cc/watch/${encodeURIComponent(videoId)}`, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        Origin: parsedEmbed.origin,
+        Referer: `${parsedEmbed.origin}/`,
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!streamRes.ok) return null;
+
+    const encrypted = (await streamRes.text()).trim();
+    const colonIdx = encrypted.indexOf(":");
+    if (colonIdx <= 0) return null;
+
+    const ivHex = encrypted.slice(0, colonIdx);
+    const cipherHex = encrypted.slice(colonIdx + 1);
+    const key = crypto.createHash("sha256").update(videoId).digest();
+    const decipher = crypto.createDecipheriv("aes-256-ctr", key, Buffer.from(ivHex, "hex"));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(cipherHex, "hex")),
+      decipher.final(),
+    ]).toString("utf8");
+
+    const streamData = JSON.parse(decrypted);
+    const segmentBase = (streamData.segmentDomains?.[0] || streamData.domain || "").replace(/\/$/, "");
+    if (!segmentBase) return null;
+
+    const videoUrl = `${segmentBase}/${videoId}/master.m3u8`;
+    return {
+      videoUrl,
+      title: streamData.title || fallbackTitle,
+      thumbnailUrl: streamData.posterUrl || fallbackPoster,
+    };
+  } catch (err) {
+    console.warn("[WEBSCRAPER] Failed to extract haiten embed video:", err);
+    return null;
+  }
+}
+
+// Bóc tách video từ các trang SvelteKit có episode + hasEmbed (vd: hentaiz.taxi/watch/...)
+async function extractHentaizEpisodeVideo(
+  parsedUrl: URL,
+  rawHtml: string,
+  fallbackTitle?: string,
+  fallbackPoster?: string
+): Promise<{ videoUrl: string; title?: string; thumbnailUrl?: string } | null> {
+  try {
+    const epMatch = rawHtml.match(/episode:\s*\{\s*id:\s*"([^"]+)"/);
+    if (!epMatch || !rawHtml.includes("hasEmbed:true")) return null;
+
+    const episodeId = epMatch[1];
+    const backdropMatch = rawHtml.match(/backdropImage:\s*\{\s*filePath:\s*"([^"]+)"/);
+    const poster =
+      fallbackPoster ||
+      (backdropMatch?.[1] ? new URL(backdropMatch[1], parsedUrl.origin).href : undefined);
+
+    const payload = Buffer.from(JSON.stringify([{ episodeId: 1 }, episodeId]), "utf8").toString(
+      "base64url"
+    );
+    const remoteUrl = `${parsedUrl.origin}/_app/remote/1edhnia/getEpisodeEmbedUrl?payload=${payload}`;
+
+    const res = await fetch(remoteUrl, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        Accept: "application/json",
+        Referer: parsedUrl.href,
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) return null;
+
+    const rawText = await res.text();
+    const unescaped = unescapeString(rawText);
+    const embedMatch = unescaped.match(/https?:\/\/[^\s"'\\]+\/watch\?v=[a-zA-Z0-9-]+/);
+    if (!embedMatch) return null;
+
+    return await extractHaitenEmbedVideo(embedMatch[0], fallbackTitle, poster);
+  } catch (err) {
+    console.warn("[WEBSCRAPER] Failed to extract hentaiz episode video:", err);
+    return null;
+  }
+}
+
+// Cache session CSRF + Cookie cho các site dùng /api/security/context + /api/playback/start (vd: play.zpic.org)
+const zpicSessionCache = new Map<
+  string,
+  { csrf: string; modeVersion: number; cookie: string; expiresAt: number }
+>();
+
+async function getZpicSession(origin: string) {
+  const now = Date.now();
+  const cached = zpicSessionCache.get(origin);
+  if (cached && cached.expiresAt > now) return cached;
+
+  const ua =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+  const ctxRes = await fetch(`${origin}/api/security/context`, {
+    headers: { "User-Agent": ua, Accept: "application/json" },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!ctxRes.ok) return null;
+
+  const setCookies = ctxRes.headers.getSetCookie
+    ? ctxRes.headers.getSetCookie()
+    : [ctxRes.headers.get("set-cookie")].filter(Boolean) as string[];
+  let cookie = setCookies.map((c) => c.split(";")[0]).filter(Boolean).join("; ");
+  const ctxJson = await ctxRes.json();
+  if (ctxJson?.status !== "success" || !ctxJson?.data?.csrf_token) return null;
+
+  let csrf = String(ctxJson.data.csrf_token);
+  let modeVersion = Number(ctxJson.data.mode_version ?? 1);
+
+  // Tự động bật NSFW mode để cào được cả video bị khóa NSFW (nếu có)
+  if (!ctxJson.data.nsfw_enabled) {
+    try {
+      const nsfwRes = await fetch(`${origin}/api/nsfw/toggle`, {
+        method: "POST",
+        headers: {
+          "User-Agent": ua,
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrf,
+          Cookie: cookie,
+          Origin: origin,
+          Referer: `${origin}/`,
+        },
+        body: JSON.stringify({
+          enabled: true,
+          confirmed: true,
+          expected_mode_version: modeVersion,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (nsfwRes.ok) {
+        const nsfwCookies = nsfwRes.headers.getSetCookie
+          ? nsfwRes.headers.getSetCookie()
+          : [nsfwRes.headers.get("set-cookie")].filter(Boolean) as string[];
+        if (nsfwCookies.length > 0) {
+          const map = new Map<string, string>();
+          for (const part of [...cookie.split(";"), ...nsfwCookies.map((c) => c.split(";")[0])]) {
+            const [k, v] = part.trim().split("=");
+            if (k) map.set(k.trim(), v ? v.trim() : "");
+          }
+          cookie = Array.from(map.entries())
+            .map(([k, v]) => `${k}=${v}`)
+            .join("; ");
+        }
+        const nsfwJson = await nsfwRes.json();
+        if (typeof nsfwJson?.data?.mode_version === "number") {
+          modeVersion = nsfwJson.data.mode_version;
+        }
+        if (nsfwJson?.data?.csrf_token) {
+          csrf = String(nsfwJson.data.csrf_token);
+        }
+      }
+    } catch {}
+  }
+
+  const session = { csrf, modeVersion, cookie, expiresAt: now + 5 * 60 * 1000 };
+  zpicSessionCache.set(origin, session);
+  return session;
+}
+
+async function extractZpicVideoFromPage(
+  parsedUrl: URL,
+  rawHtml: string,
+  fallbackTitle?: string,
+  fallbackPoster?: string
+): Promise<{ videoUrl: string; title?: string; thumbnailUrl?: string } | null> {
+  const vidMatch = rawHtml.match(/data-video-id="([^"]+)"/i);
+  if (!vidMatch) return null;
+
+  const videoId = vidMatch[1];
+  const session = await getZpicSession(parsedUrl.origin);
+  if (!session) return null;
+
+  const ua =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+  const playRes = await fetch(`${parsedUrl.origin}/api/playback/start`, {
+    method: "POST",
+    headers: {
+      "User-Agent": ua,
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-CSRF-Token": session.csrf,
+      Cookie: session.cookie,
+      Origin: parsedUrl.origin,
+      Referer: parsedUrl.href,
+    },
+    body: JSON.stringify({
+      video_id: videoId,
+      request_id: crypto.randomUUID(),
+      expected_mode_version: session.modeVersion,
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+
+  if (!playRes.ok) {
+    // Xóa cache session nếu token hết hạn
+    zpicSessionCache.delete(parsedUrl.origin);
+    return null;
+  }
+
+  const playJson = await playRes.json();
+  const sources = playJson?.data?.sources;
+  if (!Array.isArray(sources) || sources.length === 0 || !sources[0]?.url) return null;
+
+  const h1Match = rawHtml.match(/<h1[^>]*class="[^"]*video-title[^"]*"[^>]*>([^<]+)<\/h1>/i);
+  return {
+    videoUrl: String(sources[0].url),
+    title: h1Match?.[1]?.trim() || fallbackTitle,
+    thumbnailUrl: playJson?.data?.poster_url || fallbackPoster,
+  };
+}
+
+// Bóc tách danh sách video từ trang listing của zpic.org (vd: https://play.zpic.org/?page=2)
+async function scrapeZpicListingPage(
+  parsedUrl: URL,
+  rawHtml: string,
+  pageTitle: string
+): Promise<{ title: string; items: ScrapedMediaItem[] } | null> {
+  if (!parsedUrl.hostname.includes("zpic.org")) return null;
+  if (rawHtml.includes("data-video-id=")) return null;
+
+  const linkRegex = /href="(\/[a-zA-Z0-9_-]{3,16})"/g;
+  const slugs = new Set<string>();
+  let m;
+  while ((m = linkRegex.exec(rawHtml)) !== null) {
+    const slug = m[1];
+    // Video slug của zpic chứa ít nhất 1 chữ hoa hoặc chữ số (loại trừ /random, /login, /about...)
+    if (/[A-Z0-9]/.test(slug)) {
+      slugs.add(slug);
+    }
+  }
+
+  if (slugs.size === 0) return null;
+
+  const ua =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+  const detailUrls = Array.from(slugs)
+    .slice(0, 24)
+    .map((s) => `${parsedUrl.origin}${s}`);
+
+  // Khởi tạo session 1 lần trước khi quét song song các video
+  await getZpicSession(parsedUrl.origin);
+
+  const items: ScrapedMediaItem[] = [];
+  const batchSize = 4;
+  for (let i = 0; i < detailUrls.length; i += batchSize) {
+    const batch = detailUrls.slice(i, i + batchSize);
+    const settled = await Promise.allSettled(
+      batch.map(async (dUrl) => {
+        const res = await fetch(dUrl, {
+          headers: { "User-Agent": ua },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!res.ok) return null;
+        const dHtml = await res.text();
+        const extracted = await extractZpicVideoFromPage(new URL(dUrl), dHtml);
+        if (!extracted) return null;
+        return { dUrl, extracted };
+      })
+    );
+
+    for (const r of settled) {
+      if (r.status === "fulfilled" && r.value) {
+        const { dUrl, extracted } = r.value;
+        items.push({
+          id: `video-zpic-${items.length}-${Math.random().toString(36).substring(2, 7)}`,
+          url: extracted.videoUrl,
+          type: "VIDEO",
+          sourceUrl: dUrl,
+          pageTitle: extracted.title || pageTitle,
+          thumbnailUrl: extracted.thumbnailUrl,
+        });
+      }
+    }
+  }
+
+  return { title: pageTitle || "zpic.org", items };
+}
+
+// Bóc tách toàn bộ video chất lượng cao của 1 trang model / pornstar / channel / user trên Pornhub
+async function scrapePornhubProfileVideos(
+  parsedUrl: URL,
+  rawHtml: string,
+  pageTitle: string
+): Promise<{ title: string; items: ScrapedMediaItem[] } | null> {
+  if (!parsedUrl.hostname.includes("pornhub.com")) return null;
+  if (!/^\/(?:model|pornstar|channels|users)\/[^/]+/i.test(parsedUrl.pathname)) return null;
+
+  // Ưu tiên lấy đúng khối danh sách video của model (tránh lẫn video đề xuất/sidebar)
+  const ulMatch = rawHtml.match(
+    /<ul[^>]*id="(?:mostRecentVideosSection|moreData|claimedVideosSection|uploadedVideosSection|pornstarsVideoSection|showAllChanelVideos)"[^>]*>([\s\S]*?)<\/ul>/i
+  );
+  const scope = ulMatch ? ulMatch[1] : rawHtml;
+
+  const keyMatches = scope.match(/view_video\.php\?viewkey=[a-zA-Z0-9]+/g) || [];
+  const uniquePaths = Array.from(new Set(keyMatches));
+  if (uniquePaths.length === 0) return null;
+
+  const videoPageUrls = uniquePaths.map((p) => `${parsedUrl.origin}/${p}`);
+  const ua =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+  const items: ScrapedMediaItem[] = [];
+  const batchSize = 5;
+
+  for (let i = 0; i < videoPageUrls.length; i += batchSize) {
+    const batch = videoPageUrls.slice(i, i + batchSize);
+    const settled = await Promise.allSettled(
+      batch.map(async (vPageUrl) => {
+        const res = await fetch(vPageUrl, {
+          headers: {
+            "User-Agent": ua,
+            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            Cookie: "accessAgeDisclaimerPH=1",
+          },
+          redirect: "follow",
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!res.ok) return null;
+        const vHtml = await res.text();
+        const tube = extractTubeMediaFromText(vHtml);
+        if (!tube) return null;
+        return { vPageUrl, tube };
+      })
+    );
+
+    for (const r of settled) {
+      if (r.status === "fulfilled" && r.value) {
+        const { vPageUrl, tube } = r.value;
+        items.push({
+          id: `video-ph-model-${items.length}-${Math.random().toString(36).substring(2, 7)}`,
+          url: tube.videoUrl,
+          type: "VIDEO",
+          sourceUrl: vPageUrl,
+          pageTitle: tube.title || pageTitle,
+          thumbnailUrl: tube.thumbnailUrl,
+        });
+      }
+    }
+  }
+
+  return { title: pageTitle || "Pornhub Model", items };
+}
+
 // Bóc tách media từ 1 URL trang web đơn lẻ
 export async function scrapeSingleWebUrl(targetUrl: string): Promise<{
   title: string;
@@ -241,15 +605,99 @@ export async function scrapeSingleWebUrl(targetUrl: string): Promise<{
     if (leakResult) return leakResult;
   }
 
+  // 0.1 Xử lý chuyên biệt cho X / Twitter (SPA chặn fetch HTML trực tiếp)
+  if (/(?:^|\.)(?:twitter|x)\.com$/i.test(parsedUrl.hostname)) {
+    const extracted = await extractTwitterMedia(parsedUrl.href);
+    const mediaList = extracted?.allMedia?.length
+      ? extracted.allMedia
+      : extracted
+      ? [{ type: extracted.type, mediaUrl: extracted.mediaUrl, thumbnailUrl: extracted.thumbnailUrl }]
+      : [];
+
+    if (mediaList.length > 0) {
+      const pageTitle = extracted?.title || "X / Twitter";
+      return {
+        title: pageTitle,
+        items: mediaList.map((m, idx) => ({
+          id: `${m.type === "VIDEO" ? "video" : "img"}-x-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+          url: m.mediaUrl,
+          type: m.type,
+          sourceUrl: parsedUrl.href,
+          pageTitle,
+          thumbnailUrl: m.thumbnailUrl,
+        })),
+      };
+    }
+
+    return {
+      title: "X / Twitter",
+      items: [],
+      error: "Không tìm thấy ảnh/video từ bài đăng X/Twitter này (link cần có dạng /username/status/ID và ở chế độ công khai).",
+    };
+  }
+
+  // 0.2 Xử lý chuyên biệt cho TikTok
+  if (/(?:^|\.)tiktok\.com$/i.test(parsedUrl.hostname)) {
+    const extracted = await extractTikTokMedia(parsedUrl.href);
+    if (extracted) {
+      const pageTitle = extracted.title || "TikTok";
+      return {
+        title: pageTitle,
+        items: [
+          {
+            id: `video-tt-0-${Math.random().toString(36).substring(2, 7)}`,
+            url: extracted.mediaUrl,
+            type: extracted.type,
+            sourceUrl: parsedUrl.href,
+            pageTitle,
+            thumbnailUrl: extracted.thumbnailUrl,
+          },
+        ],
+      };
+    }
+
+    return {
+      title: "TikTok",
+      items: [],
+      error: "Không thể trích xuất video từ đường dẫn TikTok này.",
+    };
+  }
+
+  // 0.3 Xử lý trực tiếp link embed player x.haiten.org/watch?v=...
+  if (parsedUrl.hostname.includes("haiten.org") && parsedUrl.searchParams.has("v")) {
+    const haitenVideo = await extractHaitenEmbedVideo(parsedUrl.href);
+    if (haitenVideo) {
+      const pageTitle = haitenVideo.title || "Video Stream";
+      return {
+        title: pageTitle,
+        items: [
+          {
+            id: `video-ht-0-${Math.random().toString(36).substring(2, 7)}`,
+            url: haitenVideo.videoUrl,
+            type: "VIDEO",
+            sourceUrl: parsedUrl.href,
+            pageTitle,
+            thumbnailUrl: haitenVideo.thumbnailUrl,
+          },
+        ],
+      };
+    }
+  }
+
   try {
+    const fetchHeaders: Record<string, string> = {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+      Accept:
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,video/*,*/*;q=0.8",
+      "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+    };
+    if (parsedUrl.hostname.includes("pornhub.com")) {
+      fetchHeaders["Cookie"] = "accessAgeDisclaimerPH=1";
+    }
+
     const response = await fetch(parsedUrl.href, {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        Accept:
-          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,video/*,*/*;q=0.8",
-        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
-      },
+      headers: fetchHeaders,
       redirect: "follow",
       signal: AbortSignal.timeout(15000), // Timeout 15 giây mỗi trang
     });
@@ -294,15 +742,88 @@ export async function scrapeSingleWebUrl(targetUrl: string): Promise<{
     const videoCandidates = new Map<string, string | undefined>(); // videoUrl -> poster/thumbnailUrl
 
     // 1.2 Trích xuất VIDEO chuyên sâu từ flashvars / mediaDefinitions (Pornhub, YouPorn, RedTube, v.v.)
+    // Trả về duy nhất luồng chất lượng cao nhất của video chính, không quét nhầm hàng trăm clip preview .webm của video đề xuất
     const tubeMedia = extractTubeMediaFromText(rawHtml) || extractTubeMediaFromText(html);
     if (tubeMedia) {
-      if (!title && tubeMedia.title) title = tubeMedia.title;
-      if (!defaultPoster && tubeMedia.thumbnailUrl) defaultPoster = tubeMedia.thumbnailUrl;
-      videoCandidates.set(tubeMedia.videoUrl, tubeMedia.thumbnailUrl || defaultPoster);
-      for (const st of tubeMedia.allStreams) {
-        if (!videoCandidates.has(st.videoUrl)) {
-          videoCandidates.set(st.videoUrl, tubeMedia.thumbnailUrl || defaultPoster);
-        }
+      const finalTitle = tubeMedia.title || title || parsedUrl.href;
+      const finalPoster = tubeMedia.thumbnailUrl || defaultPoster;
+      return {
+        title: finalTitle,
+        items: [
+          {
+            id: `video-tube-0-${Math.random().toString(36).substring(2, 7)}`,
+            url: tubeMedia.videoUrl,
+            type: "VIDEO",
+            sourceUrl: parsedUrl.href,
+            pageTitle: finalTitle,
+            thumbnailUrl: finalPoster,
+          },
+        ],
+      };
+    }
+
+    // 1.2.1 Nếu là trang danh sách video của Model / Pornstar / Channel trên Pornhub -> lấy toàn bộ video chất lượng cao của model đó
+    if (
+      parsedUrl.hostname.includes("pornhub.com") &&
+      /^\/(?:model|pornstar|channels|users)\/[^/]+/i.test(parsedUrl.pathname)
+    ) {
+      const modelResult = await scrapePornhubProfileVideos(parsedUrl, rawHtml, title);
+      if (modelResult && modelResult.items.length > 0) {
+        return modelResult;
+      }
+    }
+
+    // 1.3 Trích xuất VIDEO từ SvelteKit remote embed (vd: hentaiz.taxi/watch/...)
+    if (rawHtml.includes("hasEmbed:true")) {
+      const hentaizVideo = await extractHentaizEpisodeVideo(
+        parsedUrl,
+        rawHtml,
+        title,
+        defaultPoster
+      );
+      if (hentaizVideo) {
+        const finalTitle = hentaizVideo.title || title || parsedUrl.href;
+        const finalPoster = hentaizVideo.thumbnailUrl || defaultPoster;
+        return {
+          title: finalTitle,
+          items: [
+            {
+              id: `video-hz-0-${Math.random().toString(36).substring(2, 7)}`,
+              url: hentaizVideo.videoUrl,
+              type: "VIDEO",
+              sourceUrl: parsedUrl.href,
+              pageTitle: finalTitle,
+              thumbnailUrl: finalPoster,
+            },
+          ],
+        };
+      }
+    }
+
+    // 1.4 Trích xuất VIDEO từ trang zpic.org (cả trang danh sách ?page=2 lẫn trang video đơn lẻ)
+    if (rawHtml.includes("data-video-id=")) {
+      const zpicVideo = await extractZpicVideoFromPage(parsedUrl, rawHtml, title, defaultPoster);
+      if (zpicVideo) {
+        const finalTitle = zpicVideo.title || title || parsedUrl.href;
+        const finalPoster = zpicVideo.thumbnailUrl || defaultPoster;
+        return {
+          title: finalTitle,
+          items: [
+            {
+              id: `video-zpic-0-${Math.random().toString(36).substring(2, 7)}`,
+              url: zpicVideo.videoUrl,
+              type: "VIDEO",
+              sourceUrl: parsedUrl.href,
+              pageTitle: finalTitle,
+              thumbnailUrl: finalPoster,
+            },
+          ],
+        };
+      }
+    } else if (parsedUrl.hostname.includes("zpic.org")) {
+      const zpicListing = await scrapeZpicListingPage(parsedUrl, rawHtml, title);
+      if (zpicListing && zpicListing.items.length > 0) {
+        return zpicListing;
       }
     }
 
@@ -751,6 +1272,18 @@ export async function scrapeMultipleWebUrls(
           parsedU = new URL(url);
         } catch {
           finalUrlsToScrape.push(url);
+          continue;
+        }
+
+        // Bỏ qua bước dò link HTML cho X/Twitter, TikTok, zpic.org và trang model/profile Pornhub (đã xử lý trực tiếp)
+        if (
+          /(?:^|\.)(?:twitter|x|tiktok|zpic)\.(?:com|org)$/i.test(parsedU.hostname) ||
+          (parsedU.hostname.includes("pornhub.com") &&
+            /^\/(?:model|pornstar|channels|users)\/[^/]+/i.test(parsedU.pathname))
+        ) {
+          if (!finalUrlsToScrape.includes(url)) {
+            finalUrlsToScrape.push(url);
+          }
           continue;
         }
 

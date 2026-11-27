@@ -21,6 +21,7 @@ import {
   Sparkles,
   HelpCircle,
   Copy,
+  Clipboard,
 } from "lucide-react";
 import { QuickTagRadialButton } from "./QuickTagRadialButton";
 
@@ -37,7 +38,7 @@ const DEFAULT_QUICK_TAGS = [
 
 const BOOKMARKS = [
   { name: "Pornhub", url: "https://www.pornhub.com" },
-  { name: "X (Twitter)", url: "https://x.com" },
+  { name: "X (Twitter)", url: "https://x.com/explore" },
   { name: "Reddit", url: "https://www.reddit.com" },
   { name: "RedTube", url: "https://www.redtube.com" },
   { name: "YouPorn", url: "https://www.youporn.com" },
@@ -71,20 +72,8 @@ export function AdminBrowserView() {
   >([]);
   const [isMediaDrawerOpen, setIsMediaDrawerOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [isHelpOpen, setIsHelpOpen] = useState(false);
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const bookmarkletRef = useRef<HTMLAnchorElement>(null);
-
-  const BOOKMARKLET_CODE =
-    "javascript:(function(){var u=encodeURIComponent(window.location.href);var t=encodeURIComponent(document.title||'');window.open('http://localhost:6789/admin/quick-add?url='+u+'&title='+t,'tk_quick_add','width=450,height=580,menubar=no,toolbar=no,location=no,status=no');})();";
-
-  // Gán href cho bookmarklet bằng DOM API trực tiếp để tránh React chặn javascript: URL
-  useEffect(() => {
-    if (bookmarkletRef.current) {
-      bookmarkletRef.current.setAttribute("href", BOOKMARKLET_CODE);
-    }
-  }, []);
 
   // 1. Tải danh sách tag từ cơ sở dữ liệu và cấu hình đã lưu
   useEffect(() => {
@@ -117,15 +106,19 @@ export function AdminBrowserView() {
       if (data.type === "BROWSER_NAVIGATE" && data.url) {
         navigateTo(data.url);
       } else if (data.type === "BROWSER_URL_CHANGED" && data.url) {
-        let clean = data.url;
+        let clean = String(data.url);
         if (clean.includes("/api/admin/browser-proxy?url=")) {
           const match = clean.match(/url=([^&]+)/);
           if (match && match[1]) {
             clean = decodeURIComponent(match[1]);
           }
         }
-        setInputUrl(clean);
-        setCurrentUrl(clean);
+        try {
+          const parsedClean = new URL(clean);
+          if (parsedClean.origin !== window.location.origin) {
+            setInputUrl(clean);
+          }
+        } catch {}
         if (data.title) setPageTitle(data.title);
       } else if (data.type === "MEDIA_DETECTED" && Array.isArray(data.items)) {
         setDetectedMedia((prev) => {
@@ -396,6 +389,33 @@ export function AdminBrowserView() {
           Duyệt
         </button>
 
+        {/* Nút Dán nhanh từ bộ nhớ tạm trên điện thoại / PC */}
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              const text = await navigator.clipboard.readText();
+              if (text && (text.startsWith("http://") || text.startsWith("https://") || text.includes("."))) {
+                setInputUrl(text.trim());
+                navigateTo(text.trim());
+              } else {
+                alert("Bộ nhớ tạm không chứa link web hợp lệ.");
+              }
+            } catch (err) {
+              const pasted = prompt("Dán link video hoặc bài viết vào đây:");
+              if (pasted) {
+                setInputUrl(pasted.trim());
+                navigateTo(pasted.trim());
+              }
+            }
+          }}
+          title="Dán nhanh link từ điện thoại"
+          className="px-2.5 py-2 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 active:scale-95 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1 transition"
+        >
+          <Clipboard className="w-3.5 h-3.5" />
+          <span>Dán link</span>
+        </button>
+
         {/* Nút Cấu hình 5-10 Tag */}
         <button
           onClick={() => setIsConfigOpen(true)}
@@ -471,49 +491,25 @@ export function AdminBrowserView() {
         )}
       </div>
 
-      {/* DẢI TIỆN ÍCH BOOKMARKLET (Duyệt trên Firefox/Chrome thật) */}
-      <div className="shrink-0 bg-amber-500/10 border-b border-amber-500/20 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 text-amber-300">
-          <Sparkles className="w-4 h-4 shrink-0 text-amber-400" />
+      {/* GỢI Ý DUYỆT TRÊN ĐIỆN THOẠI & MÁY TÍNH */}
+      <div className="shrink-0 bg-neutral-950 px-3 py-1.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-400">
+        <div className="flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
           <span>
-            <strong>Lướt web thật (đã đăng nhập sẵn):</strong> Kéo nút này vào thanh Dấu trang ➔
+            Duyệt web trực tiếp trong khung. Khi có video/ảnh, <strong>dí nút Lưu</strong> để xòe chọn tag! (Đăng nhập X bằng Tên người dùng & Mật khẩu)
           </span>
-          <a
-            ref={bookmarkletRef}
-            draggable="true"
-            title="Kéo thả nút này lên thanh Dấu trang (Bookmark Bar) của Firefox"
-            className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-black font-bold text-xs cursor-grab active:cursor-grabbing shadow-sm flex items-center gap-1 transition select-none"
-            onClick={(e) => {
-              e.preventDefault();
-              navigator.clipboard.writeText(BOOKMARKLET_CODE);
-              setStatusMessage("✓ Đã sao chép mã Bookmarklet! Bạn có thể dán vào dấu trang.");
-              setTimeout(() => setStatusMessage(null), 4000);
-            }}
-          >
-            <span>⚡ Lưu TikTokClone</span>
-          </a>
         </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setIsHelpOpen(true)}
-            className="text-amber-400 hover:text-amber-200 underline underline-offset-2 flex items-center gap-1 text-[11px]"
+            onClick={() => setIsConfigOpen(true)}
+            className="text-neutral-300 hover:text-white underline underline-offset-2 flex items-center gap-1 text-[11px]"
           >
-            <HelpCircle className="w-3.5 h-3.5" />
-            <span>Xem hướng dẫn cài đặt (10 giây)</span>
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Đổi 5-10 Tag ({quickTags.length})</span>
           </button>
         </div>
       </div>
-
-      {/* LƯU Ý KHI ĐĂNG NHẬP X / TWITTER */}
-      {(currentUrl.includes("x.com") || currentUrl.includes("twitter.com")) && (
-        <div className="shrink-0 bg-blue-500/10 border-b border-blue-500/20 px-3 py-1.5 text-xs text-blue-300 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0 text-blue-400" />
-          <span>
-            <strong>Đăng nhập X (Twitter):</strong> Vui lòng chọn <em>"Đăng nhập bằng tên người dùng hoặc email"</em> (tránh chọn <em>"Tiếp tục với Google"</em> vì Google cấm OAuth từ localhost). Hoặc dùng nút <strong>⚡ Lưu TikTokClone</strong> trên tab Firefox thật đã đăng nhập!
-          </span>
-        </div>
-      )}
 
       {/* Thông báo trạng thái Toast */}
       {statusMessage && (
@@ -523,12 +519,32 @@ export function AdminBrowserView() {
         </div>
       )}
 
-      {/* 3. KHUNG HIỂN THỊ WEB (IFRAME PROXY) */}
-      <div className="flex-1 w-full h-full relative bg-neutral-900">
+      {/* 3. KHUNG DUYỆT WEB TRỰC TIẾP */}
+      <div className="flex-1 w-full h-full relative bg-neutral-900 flex flex-col">
+        {/(?:^|\/\/)(?:www\.|mobile\.)?(?:x|twitter)\.com/i.test(currentUrl) && (
+          <div className="px-4 py-2.5 bg-amber-500/10 border-b border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200 shrink-0">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                <strong>X (Twitter)</strong> chặn đăng nhập và tải bảng tin trong khung proxy (nên X sẽ báo trang không tồn tại). Hãy mở X ở tab mới rồi dùng Extension hoặc dán link bài viết (<code>/status/...</code>) vào đây để lưu.
+              </span>
+            </div>
+            <a
+              href={currentUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-semibold inline-flex items-center gap-1.5 transition shrink-0"
+            >
+              <span>Mở X ở tab mới</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        )}
+
         <iframe
           ref={iframeRef}
           src={`/api/admin/browser-proxy?url=${encodeURIComponent(currentUrl)}`}
-          className="w-full h-full border-0 select-text"
+          className="w-full flex-1 border-0 select-text"
           onLoad={() => setIsLoading(false)}
           sandbox="allow-forms allow-modals allow-pointer-lock allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"
         />
@@ -537,6 +553,43 @@ export function AdminBrowserView() {
         {isLoading && (
           <div className="absolute top-0 left-0 right-0 h-1 bg-white/20 overflow-hidden z-20">
             <div className="h-full bg-white w-1/3 animate-[shimmer_1.5s_infinite]" />
+          </div>
+        )}
+
+        {/* THANH NỔI LƯU NHANH TRÊN ĐIỆN THOẠI & MÁY TÍNH (DÍ ĐỂ CHỌN TAG) */}
+        {primaryMedia && !isMediaDrawerOpen && (
+          <div className="absolute bottom-4 left-3 right-3 sm:left-auto sm:right-6 sm:bottom-6 z-30 bg-neutral-900/95 border border-white/20 backdrop-blur-xl p-2.5 sm:p-3 rounded-2xl shadow-2xl flex items-center justify-between gap-3 animate-in slide-in-from-bottom duration-200">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-12 h-10 bg-neutral-800 rounded-lg overflow-hidden shrink-0 relative flex items-center justify-center border border-white/10">
+                {primaryMedia.thumbnailUrl ? (
+                  <img src={primaryMedia.thumbnailUrl} alt="Thumbnail" className="w-full h-full object-cover" />
+                ) : primaryMedia.type === "VIDEO" ? (
+                  <Film className="w-5 h-5 text-neutral-400" />
+                ) : (
+                  <ImageIcon className="w-5 h-5 text-neutral-400" />
+                )}
+                <span className="absolute bottom-0.5 right-0.5 px-1 py-0.2 rounded bg-black/80 text-[8px] font-bold text-white uppercase">
+                  {primaryMedia.type}
+                </span>
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-white truncate max-w-[140px] sm:max-w-xs" title={primaryMedia.title}>
+                  {primaryMedia.title || "Phát hiện Media trên trang"}
+                </p>
+                <p className="text-[10px] text-amber-400 font-medium">
+                  Dí ngón tay vào nút để chọn tag ➔
+                </p>
+              </div>
+            </div>
+
+            <div className="shrink-0">
+              <QuickTagRadialButton
+                tags={quickTags}
+                onSaveWithTag={(tag) => handleSaveMedia(primaryMedia, tag)}
+                label={primaryMedia.type === "VIDEO" ? "Lưu Video" : "Lưu Ảnh"}
+                className="scale-105"
+              />
+            </div>
           </div>
         )}
       </div>
@@ -727,87 +780,6 @@ export function AdminBrowserView() {
                 className="px-5 py-2 rounded-xl bg-white hover:bg-neutral-200 text-black text-xs font-bold transition active:scale-95 shadow-md"
               >
                 Lưu cấu hình
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {/* 6. MODAL HƯỚNG DẪN CÀI ĐẶT BOOKMARKLET */}
-      {isHelpOpen && (
-        <div className="fixed inset-0 z-[10000] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-neutral-950 border border-white/15 rounded-2xl w-full max-w-lg p-5 sm:p-6 shadow-2xl flex flex-col gap-4 animate-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <div className="flex items-center gap-2 text-white font-bold">
-                <Sparkles className="w-5 h-5 text-amber-400" />
-                <span>Cách cài nút "Lưu TikTokClone" lên trình duyệt</span>
-              </div>
-              <button
-                onClick={() => setIsHelpOpen(false)}
-                className="p-1 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-4 text-xs sm:text-sm text-neutral-300">
-              <div className="flex gap-3 items-start">
-                <span className="w-6 h-6 rounded-full bg-amber-500/20 text-amber-400 font-bold flex items-center justify-center shrink-0 text-xs">
-                  1
-                </span>
-                <div>
-                  <strong className="text-white block mb-0.5">Bật thanh Dấu trang (Bookmark Bar):</strong>
-                  <span>Nhấn phím <kbd className="px-1.5 py-0.5 rounded bg-neutral-800 border border-neutral-700 text-white font-mono text-xs">Ctrl + Shift + B</kbd> trên Firefox hoặc Chrome.</span>
-                </div>
-              </div>
-
-              <div className="flex gap-3 items-start">
-                <span className="w-6 h-6 rounded-full bg-amber-500/20 text-amber-400 font-bold flex items-center justify-center shrink-0 text-xs">
-                  2
-                </span>
-                <div>
-                  <strong className="text-white block mb-0.5">Tạo Dấu trang mới:</strong>
-                  <span>Nhấp chuột phải vào một khoảng trống trên thanh Dấu trang ➔ Chọn <strong>"Thêm dấu trang..." (Add Bookmark...)</strong>.</span>
-                </div>
-              </div>
-
-              <div className="flex gap-3 items-start">
-                <span className="w-6 h-6 rounded-full bg-amber-500/20 text-amber-400 font-bold flex items-center justify-center shrink-0 text-xs">
-                  3
-                </span>
-                <div className="w-full">
-                  <strong className="text-white block mb-1">Dán mã sau vào ô "Địa chỉ (URL)":</strong>
-                  <div className="bg-neutral-900 border border-white/15 rounded-xl p-2.5 flex items-center justify-between gap-2">
-                    <code className="text-[11px] text-amber-300 font-mono truncate select-all">
-                      {BOOKMARKLET_CODE}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(BOOKMARKLET_CODE);
-                        setStatusMessage("✓ Đã sao chép mã Bookmarklet!");
-                        setTimeout(() => setStatusMessage(null), 3000);
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold shrink-0 flex items-center gap-1 transition"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Sao chép</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs">
-                🎉 <strong>Cách dùng:</strong> Mỗi khi bạn đang mở bất kỳ trang web nào (X, Pornhub, Reddit...), bấm vào nút Bookmark đó trên thanh trình duyệt: Nút nổi <strong>⚡ Lưu TikTokClone</strong> sẽ hiện ra. Bạn chỉ cần <strong>dí nút & kéo vào tag</strong> để lưu video về server!
-              </div>
-            </div>
-
-            <div className="flex justify-end pt-2 border-t border-white/10">
-              <button
-                type="button"
-                onClick={() => setIsHelpOpen(false)}
-                className="px-5 py-2 rounded-xl bg-white hover:bg-neutral-200 text-black text-xs font-bold transition active:scale-95 shadow-md"
-              >
-                Đã hiểu
               </button>
             </div>
           </div>

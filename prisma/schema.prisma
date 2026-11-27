@@ -46,6 +46,7 @@ model MediaItem {
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
   tags         MediaItemTag[]
+  favorites    UserFavorite[]
 
   @@index([type, createdAt])
   @@index([createdAt])
@@ -69,10 +70,30 @@ model MediaItemTag {
   @@id([mediaItemId, tagId])
 }
 
+enum UserRole {
+  ADMIN
+  CLIENT
+}
+
 model AdminUser {
-  id        String   @id @default(uuid())
-  email     String   @unique
-  username  String   @unique
-  password  String
-  createdAt DateTime @default(now())
+  id                 String         @id @default(uuid())
+  email              String         @unique
+  username           String         @unique
+  password           String
+  role               UserRole       @default(ADMIN)
+  isActive           Boolean        @default(true)
+  quickExtensionTags String[]       @default([])
+  createdAt          DateTime       @default(now())
+  favorites          UserFavorite[]
+}
+
+model UserFavorite {
+  userId      String
+  mediaItemId String
+  createdAt   DateTime  @default(now())
+  user        AdminUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mediaItem   MediaItem @relation(fields: [mediaItemId], references: [id], onDelete: Cascade)
+
+  @@id([userId, mediaItemId])
+  @@index([userId, createdAt])
 }

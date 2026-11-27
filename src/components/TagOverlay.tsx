@@ -1,14 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { Tag as TagIcon, ExternalLink, Layers } from "lucide-react";
+import { Tag as TagIcon, ExternalLink, Layers, Plus } from "lucide-react";
 
 interface TagOverlayProps {
   title?: string | null;
   tags: string[];
-  activeTag: string | null;
-  onSelectTag: (tag: string | null) => void;
+  activeTags: string[];
+  onToggleTag: (tagSlug: string) => void;
   onOpenTagDrawer: () => void;
+  onQuickAddTag?: () => void;
   isFromGallery?: boolean;
   galleryIndex?: number;
   galleryTotal?: number;
@@ -44,9 +45,10 @@ function renderTextWithLinks(text: string) {
 export default function TagOverlay({
   title,
   tags,
-  activeTag,
-  onSelectTag,
+  activeTags,
+  onToggleTag,
   onOpenTagDrawer,
+  onQuickAddTag,
   isFromGallery,
   galleryIndex,
   galleryTotal,
@@ -55,7 +57,7 @@ export default function TagOverlay({
   const [isExpanded, setIsExpanded] = useState(false);
 
   return (
-    <div className="absolute left-0 bottom-0 right-14 sm:right-16 pt-20 pb-8 px-4 sm:px-5 pointer-events-none z-20 flex flex-col justify-end max-w-xl bg-gradient-to-t from-black/85 via-black/35 to-transparent">
+    <div className="absolute left-0 bottom-14 sm:bottom-16 right-14 sm:right-16 pb-2 px-4 sm:px-5 pointer-events-none z-20 flex flex-col justify-end max-w-xl">
       {/* Huy hiệu nếu ảnh thuộc Album / Gallery được trộn */}
       {isFromGallery && (
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 backdrop-blur-md text-white text-[11px] font-medium mb-2.5 shadow-sm border border-white/15 w-fit pointer-events-auto">
@@ -106,19 +108,23 @@ export default function TagOverlay({
 
       {/* Danh sách Tags */}
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pointer-events-auto">
-        {tags.map((tag) => (
-          <button
-            key={tag}
-            onClick={() => onSelectTag(tag === activeTag ? null : tag)}
-            className={`px-3 py-1 rounded-full text-xs font-semibold backdrop-blur-md transition-all active:scale-95 shadow-sm ${
-              activeTag?.toLowerCase() === tag.toLowerCase()
-                ? "bg-white text-black font-bold shadow-md"
-                : "bg-black/40 text-neutral-200 hover:text-white hover:bg-black/60 border border-white/15"
-            }`}
-          >
-            #{tag}
-          </button>
-        ))}
+        {tags.map((tag) => {
+          const slug = tag.toLowerCase().trim().replace(/\s+/g, "-");
+          const isSelected = activeTags.includes(slug);
+          return (
+            <button
+              key={tag}
+              onClick={() => onToggleTag(slug)}
+              className={`px-3 py-1 rounded-full text-xs font-semibold backdrop-blur-md transition-all active:scale-95 shadow-sm ${
+                isSelected
+                  ? "bg-white text-black font-bold shadow-md"
+                  : "bg-black/40 text-neutral-200 hover:text-white hover:bg-black/60 border border-white/15"
+              }`}
+            >
+              #{tag}
+            </button>
+          );
+        })}
 
         {/* Nút mở danh sách toàn bộ tag */}
         <button
@@ -128,6 +134,21 @@ export default function TagOverlay({
         >
           <TagIcon className="w-3.5 h-3.5" />
         </button>
+
+        {/* Nút thêm tag nhanh (chỉ hiển thị cho Admin) */}
+        {onQuickAddTag && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickAddTag();
+            }}
+            title="Thêm / sửa tag nhanh (Admin)"
+            className="px-2.5 py-1 rounded-full bg-blue-600/80 hover:bg-blue-500 text-white text-xs font-semibold backdrop-blur-md border border-blue-400/40 inline-flex items-center gap-1 transition active:scale-95 shadow-sm"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Tag</span>
+          </button>
+        )}
       </div>
     </div>
   );

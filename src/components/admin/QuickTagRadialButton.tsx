@@ -33,14 +33,30 @@ export function QuickTagRadialButton({
   // Bán kính xòe vòng tròn tag
   const RADIUS = 96;
 
-  // Tính tọa độ cho từng tag (phân bố vòng tròn đều xung quanh tâm)
+  // Tính tọa độ cho từng tag (tự động phát hiện nếu nút ở sát mép dưới màn hình để xòe vòng cung hướng lên trên)
+  const isNearBottom =
+    typeof window !== "undefined" &&
+    centerPosRef.current.y > window.innerHeight - 130;
+
   const tagPositions = activeTags.map((_, idx) => {
-    // Bắt đầu từ góc -90 độ (đỉnh trên) và xoay theo chiều kim đồng hồ
-    const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / activeTags.length;
-    return {
-      x: Math.round(RADIUS * Math.cos(angle)),
-      y: Math.round(RADIUS * Math.sin(angle)),
-    };
+    if (isNearBottom) {
+      // Xòe vòng cung ngược lên trên (từ -165° đến -15°) để không bị che khuất bởi mép dưới màn hình điện thoại
+      const startAngle = -Math.PI * 0.92;
+      const endAngle = -Math.PI * 0.08;
+      const step = activeTags.length > 1 ? (endAngle - startAngle) / (activeTags.length - 1) : 0;
+      const angle = startAngle + idx * step;
+      return {
+        x: Math.round(RADIUS * 1.15 * Math.cos(angle)),
+        y: Math.round(RADIUS * 1.15 * Math.sin(angle)),
+      };
+    } else {
+      // Mặc định: Xòe 360 độ đều xung quanh ngón tay
+      const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / activeTags.length;
+      return {
+        x: Math.round(RADIUS * Math.cos(angle)),
+        y: Math.round(RADIUS * Math.sin(angle)),
+      };
+    }
   });
 
   const triggerHaptic = (ms: number = 15) => {
@@ -55,6 +71,10 @@ export function QuickTagRadialButton({
     if (disabled || isSaving) return;
     const btn = buttonRef.current;
     if (!btn) return;
+
+    try {
+      btn.setPointerCapture(e.pointerId);
+    } catch {}
 
     const rect = btn.getBoundingClientRect();
     centerPosRef.current = {
@@ -104,6 +124,12 @@ export function QuickTagRadialButton({
   };
 
   const handlePointerUp = async (e: React.PointerEvent) => {
+    try {
+      if (buttonRef.current?.hasPointerCapture(e.pointerId)) {
+        buttonRef.current.releasePointerCapture(e.pointerId);
+      }
+    } catch {}
+
     if (holdTimerRef.current) {
       clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;

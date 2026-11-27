@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { TransformWrapper, TransformComponent, ReactZoomPanPinchRef } from "react-zoom-pan-pinch";
-import { Maximize2, Minimize2, ZoomIn, RotateCcw, Heart } from "lucide-react";
+import { Maximize2, Minimize2, ZoomIn, RotateCcw, Heart, ExternalLink } from "lucide-react";
 
 interface ImageViewerProps {
   src: string;
@@ -10,6 +10,7 @@ interface ImageViewerProps {
   isActive: boolean;
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
+  sourceUrl?: string | null;
 }
 
 export default function ImageViewer({
@@ -18,6 +19,7 @@ export default function ImageViewer({
   isActive,
   isFavorite = false,
   onToggleFavorite,
+  sourceUrl,
 }: ImageViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const transformRef = useRef<ReactZoomPanPinchRef | null>(null);
@@ -154,6 +156,20 @@ export default function ImageViewer({
               >
                 {isFullscreen ? <Minimize2 className="w-6 h-6 sm:w-7 sm:h-7" /> : <Maximize2 className="w-6 h-6 sm:w-7 sm:h-7" />}
               </button>
+
+              {/* Nút mở link gốc bài viết */}
+              {sourceUrl && /^https?:\/\//i.test(sourceUrl) && (
+                <a
+                  href={sourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  title="Mở link gốc bài viết"
+                  className="p-2.5 sm:p-3 rounded-full bg-black/50 text-white backdrop-blur-md hover:bg-black/80 active:scale-90 transition border border-white/20 shadow-lg flex items-center justify-center"
+                >
+                  <ExternalLink className="w-6 h-6 sm:w-7 sm:h-7" />
+                </a>
+              )}
             </div>
           </>
         )}

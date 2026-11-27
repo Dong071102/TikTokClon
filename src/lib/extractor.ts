@@ -17,7 +17,7 @@ export interface ExtractedMedia {
 }
 
 // 1. Phân tích link X / Twitter
-async function extractTwitterMedia(url: string): Promise<ExtractedMedia | null> {
+export async function extractTwitterMedia(url: string): Promise<ExtractedMedia | null> {
   try {
     // Chuẩn hóa link: lấy status ID
     const match = url.match(/(?:twitter|x)\.com\/([a-zA-Z0-9_]+)\/status\/([0-9]+)/i);
@@ -26,24 +26,33 @@ async function extractTwitterMedia(url: string): Promise<ExtractedMedia | null> 
     const username = match[1];
     const statusId = match[2];
 
-    // Gọi API của vxTwitter / FixupX
-    const apiUrl = `https://api.vxtwitter.com/${username}/status/${statusId}`;
-    const res = await fetch(apiUrl, {
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
-      next: { revalidate: 60 },
-    });
+    // Gọi API của vxTwitter trước
+    try {
+      const apiUrl = `https://api.vxtwitter.com/${username}/status/${statusId}`;
+      const res = await fetch(apiUrl, {
+        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+        next: { revalidate: 60 },
+        signal: AbortSignal.timeout(12000),
+      });
 
-    if (!res.ok) {
-      // Thử fallback sang FixupX API
-      const fallbackUrl = `https://api.fxtwitter.com/${username}/status/${statusId}`;
-      const fallbackRes = await fetch(fallbackUrl);
-      if (!fallbackRes.ok) return null;
-      const data = await fallbackRes.json();
-      return parseFxTwitterResponse(data);
+      if (res.ok) {
+        const data = await res.json();
+        const parsed = parseVxTwitterResponse(data);
+        if (parsed) return parsed;
+      }
+    } catch (vxErr) {
+      console.warn("[EXTRACTOR] vxTwitter failed, falling back to fxTwitter:", vxErr);
     }
 
-    const data = await res.json();
-    return parseVxTwitterResponse(data);
+    // Fallback sang FixupX API
+    const fallbackUrl = `https://api.fxtwitter.com/${username}/status/${statusId}`;
+    const fallbackRes = await fetch(fallbackUrl, {
+      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!fallbackRes.ok) return null;
+    const data = await fallbackRes.json();
+    return parseFxTwitterResponse(data);
   } catch (err) {
     console.error("[EXTRACTOR] Error extracting Twitter media:", err);
     return null;
@@ -133,9 +142,11 @@ function parseFxTwitterResponse(data: any): ExtractedMedia | null {
 }
 
 // 2. Phân tích link TikTok
-async function extractTikTokMedia(url: string): Promise<ExtractedMedia | null> {
+export async function extractTikTokMedia(url: string): Promise<ExtractedMedia | null> {
   try {
-    const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}`);
+    const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}`, {
+      signal: AbortSignal.timeout(12000),
+    });
     if (!res.ok) return null;
     const data = await res.json();
     if (data.code !== 0 || !data.data) return null;
@@ -209,7 +220,7 @@ export async function extractMediaFromUrl(rawUrl: string): Promise<ExtractedMedi
   // 1. Kiểm tra nếu là link Twitter / X
   if (/twitter\.com|x\.com/i.test(url)) {
     const res = await extractTwitterMedia(url);
-    if (res) return res;
+    return res;
   }
 
   // 2. Kiểm tra nếu là link TikTok
