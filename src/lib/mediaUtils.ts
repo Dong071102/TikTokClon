@@ -51,3 +51,38 @@ export function formatFileSize(bytes?: number | null): string {
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
+
+// Lấy chữ cái đầu chuẩn hóa A-Z (hỗ trợ tiếng Việt có dấu: Á/À/Â/Ă -> A, Đ -> D, Ơ/Ô -> O...)
+export function getTagGroupLetter(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "#";
+  const first = trimmed[0]
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "D")
+    .toUpperCase();
+  return /^[A-Z]$/.test(first) ? first : "#";
+}
+
+// Nhóm danh sách tag theo thứ tự A -> Z (mỗi chữ cái đầu 1 nhóm riêng)
+export function groupTagsAlphabetically<T extends { name: string }>(
+  tags: T[]
+): Array<{ letter: string; tags: T[] }> {
+  const sorted = [...tags].sort((a, b) =>
+    a.name.localeCompare(b.name, "vi", { sensitivity: "base" })
+  );
+  const map = new Map<string, T[]>();
+  for (const tag of sorted) {
+    const letter = getTagGroupLetter(tag.name);
+    const list = map.get(letter) || [];
+    list.push(tag);
+    map.set(letter, list);
+  }
+  return Array.from(map.entries())
+    .sort(([a], [b]) => {
+      if (a === "#") return 1;
+      if (b === "#") return -1;
+      return a.localeCompare(b, "en");
+    })
+    .map(([letter, groupTags]) => ({ letter, tags: groupTags }));
+}

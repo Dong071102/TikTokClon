@@ -28,6 +28,7 @@ import {
   Plus,
 } from "lucide-react";
 import Link from "next/link";
+import { groupTagsAlphabetically } from "@/lib/mediaUtils";
 
 export type MediaFormat = "VIDEO" | "GALLERY" | "IMAGE";
 
@@ -1270,41 +1271,82 @@ export default function TikTokFeed({
                   </button>
                 </div>
 
-                {/* Danh sách Tags (cho phép chọn gộp nhiều tag) */}
-                <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto no-scrollbar p-2.5 bg-neutral-900/60 rounded-2xl border border-white/10">
+                {/* Danh sách Tags: Top 5 ở trên + Nhóm A->Z xuống dòng theo từng chữ cái */}
+                <div className="max-h-60 overflow-y-auto no-scrollbar p-2.5 bg-neutral-900/60 rounded-2xl border border-white/10 space-y-2.5">
                   {allTags.length === 0 ? (
                     <div className="text-xs text-neutral-500 italic p-2">Chưa có tag nào được tạo.</div>
                   ) : (
-                    allTags.map((t, idx) => {
-                      const isTop5 = idx < 5;
-                      const isSelected = activeTags.includes(t.slug) && !showFavoritesOnly;
+                    <>
+                      {/* Top 5 tag nhiều nhất */}
+                      <div className="pb-2 border-b border-white/10 space-y-1.5">
+                        <div className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">
+                          🔥 Top 5 nhiều nhất
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {allTags.slice(0, 5).map((t) => {
+                            const isSelected = activeTags.includes(t.slug) && !showFavoritesOnly;
+                            return (
+                              <button
+                                key={`top-${t.id}`}
+                                type="button"
+                                onClick={() => handleToggleTag(t.slug)}
+                                className={`px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 border transition-all active:scale-95 ${
+                                  isSelected
+                                    ? "bg-amber-400 border-amber-300 text-black font-bold shadow-sm"
+                                    : "bg-amber-500/15 border-amber-400/35 text-amber-200 hover:bg-amber-500/25"
+                                }`}
+                              >
+                                <span>#{t.name}</span>
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                                    isSelected ? "bg-black/20 text-black font-bold" : "bg-amber-500/25 text-amber-100"
+                                  }`}
+                                >
+                                  {t.count}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
 
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => handleToggleTag(t.slug)}
-                          className={`px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 border transition-all active:scale-95 ${
-                            isSelected
-                              ? "bg-white border-white text-black font-semibold shadow-sm"
-                              : isTop5
-                              ? "bg-white/10 border-white/20 text-white hover:bg-white/15"
-                              : "bg-neutral-800/60 border-white/5 text-neutral-300 hover:bg-neutral-800 hover:text-white"
-                          }`}
-                        >
-                          <span>#{t.name}</span>
-                          <span
-                            className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                              isSelected
-                                ? "bg-black/20 text-black font-bold"
-                                : "bg-white/10 text-neutral-400"
-                            }`}
-                          >
-                            {t.count}
-                          </span>
-                        </button>
-                      );
-                    })
+                      {/* Toàn bộ tag sắp xếp A -> Z, xuống dòng theo từng chữ cái */}
+                      <div className="space-y-2">
+                        {groupTagsAlphabetically(allTags).map(({ letter, tags: groupTags }) => (
+                          <div key={letter} className="flex items-start gap-2">
+                            <span className="w-5 h-5 mt-0.5 shrink-0 rounded-md bg-white/10 border border-white/15 text-[10px] font-bold text-neutral-200 flex items-center justify-center">
+                              {letter}
+                            </span>
+                            <div className="flex flex-wrap gap-1.5 flex-1">
+                              {groupTags.map((t) => {
+                                const isSelected = activeTags.includes(t.slug) && !showFavoritesOnly;
+                                return (
+                                  <button
+                                    key={t.id}
+                                    type="button"
+                                    onClick={() => handleToggleTag(t.slug)}
+                                    className={`px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 border transition-all active:scale-95 ${
+                                      isSelected
+                                        ? "bg-white border-white text-black font-semibold shadow-sm"
+                                        : "bg-neutral-800/70 border-white/10 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                                    }`}
+                                  >
+                                    <span>#{t.name}</span>
+                                    <span
+                                      className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                                        isSelected ? "bg-black/20 text-black font-bold" : "bg-white/10 text-neutral-400"
+                                      }`}
+                                    >
+                                      {t.count}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
                   )}
                 </div>
               </div>
@@ -1485,39 +1527,82 @@ export default function TikTokFeed({
               </div>
             </div>
 
-            {/* Chọn nhanh từ danh sách tag có sẵn */}
-            <div className="flex-1 overflow-y-auto no-scrollbar">
-              <span className="block text-[10px] font-semibold text-neutral-400 uppercase tracking-wider mb-1.5">
-                Chọn nhanh tag có sẵn
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {allTags.map((t) => {
-                  const hasTag = quickTagTarget.tags.some(
-                    (existing) => existing.toLowerCase() === t.name.toLowerCase()
-                  );
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      disabled={isSavingQuickTag}
-                      onClick={() => {
-                        const next = hasTag
-                          ? quickTagTarget.tags.filter(
-                              (existing) => existing.toLowerCase() !== t.name.toLowerCase()
-                            )
-                          : [...quickTagTarget.tags, t.name];
-                        saveQuickTags(quickTagTarget.id, next);
-                      }}
-                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition active:scale-95 ${
-                        hasTag
-                          ? "bg-blue-600 border-blue-400 text-white font-semibold"
-                          : "bg-neutral-900 border-white/10 text-neutral-300 hover:bg-neutral-800 hover:text-white"
-                      }`}
-                    >
-                      #{t.name}
-                    </button>
-                  );
-                })}
+            {/* Chọn nhanh từ danh sách tag có sẵn (Top 5 + A->Z) */}
+            <div className="flex-1 overflow-y-auto no-scrollbar space-y-2.5">
+              {allTags.length > 0 && (
+                <div className="pb-2 border-b border-white/10 space-y-1.5">
+                  <span className="block text-[10px] font-bold text-amber-400 uppercase tracking-wider">
+                    🔥 Top 5 nhiều nhất
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {allTags.slice(0, 5).map((t) => {
+                      const hasTag = quickTagTarget.tags.some(
+                        (existing) => existing.toLowerCase() === t.name.toLowerCase()
+                      );
+                      return (
+                        <button
+                          key={`qt-top-${t.id}`}
+                          type="button"
+                          disabled={isSavingQuickTag}
+                          onClick={() => {
+                            const next = hasTag
+                              ? quickTagTarget.tags.filter(
+                                  (existing) => existing.toLowerCase() !== t.name.toLowerCase()
+                                )
+                              : [...quickTagTarget.tags, t.name];
+                            saveQuickTags(quickTagTarget.id, next);
+                          }}
+                          className={`px-2.5 py-1 rounded-full text-xs font-medium border transition active:scale-95 ${
+                            hasTag
+                              ? "bg-amber-400 border-amber-300 text-black font-bold"
+                              : "bg-amber-500/15 border-amber-400/35 text-amber-200 hover:bg-amber-500/25"
+                          }`}
+                        >
+                          #{t.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                {groupTagsAlphabetically(allTags).map(({ letter, tags: groupTags }) => (
+                  <div key={letter} className="flex items-start gap-2">
+                    <span className="w-5 h-5 mt-0.5 shrink-0 rounded-md bg-white/10 border border-white/15 text-[10px] font-bold text-neutral-200 flex items-center justify-center">
+                      {letter}
+                    </span>
+                    <div className="flex flex-wrap gap-1.5 flex-1">
+                      {groupTags.map((t) => {
+                        const hasTag = quickTagTarget.tags.some(
+                          (existing) => existing.toLowerCase() === t.name.toLowerCase()
+                        );
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            disabled={isSavingQuickTag}
+                            onClick={() => {
+                              const next = hasTag
+                                ? quickTagTarget.tags.filter(
+                                    (existing) => existing.toLowerCase() !== t.name.toLowerCase()
+                                  )
+                                : [...quickTagTarget.tags, t.name];
+                              saveQuickTags(quickTagTarget.id, next);
+                            }}
+                            className={`px-2.5 py-1 rounded-full text-xs font-medium border transition active:scale-95 ${
+                              hasTag
+                                ? "bg-blue-600 border-blue-400 text-white font-semibold"
+                                : "bg-neutral-900 border-white/10 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                            }`}
+                          >
+                            #{t.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           </div>

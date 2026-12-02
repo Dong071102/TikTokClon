@@ -5,6 +5,7 @@
   const HOST = window.location.hostname.toLowerCase();
   const IS_X = HOST === "x.com" || HOST.endsWith(".x.com") || HOST === "twitter.com" || HOST.endsWith(".twitter.com");
   const IS_PH = HOST === "pornhub.com" || HOST.endsWith(".pornhub.com");
+  const IS_TIKTOK = HOST === "tiktok.com" || HOST.endsWith(".tiktok.com");
 
   let config = { serverUrl: "", token: "", user: null, tags: [], quickTags: [] };
 
@@ -37,6 +38,50 @@
       (a, b) => (b.videoCount ?? b.count ?? 0) - (a.videoCount ?? a.count ?? 0) || (b.count ?? 0) - (a.count ?? 0)
     );
     return sorted.slice(0, limit);
+  }
+
+  function getDefaultSiteTag(sourceUrl) {
+    try {
+      const host = new URL(sourceUrl || window.location.href).hostname.toLowerCase();
+      if (host === "tiktok.com" || host.endsWith(".tiktok.com")) return "TikTok";
+      if (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com")) return "X";
+      if (host === "pornhub.com" || host.endsWith(".pornhub.com")) return "Pornhub";
+      if (host === "redtube.com" || host.endsWith(".redtube.com")) return "RedTube";
+      if (host === "youporn.com" || host.endsWith(".youporn.com")) return "YouPorn";
+      if (host === "reddit.com" || host.endsWith(".reddit.com")) return "Reddit";
+      if (host === "instagram.com" || host.endsWith(".instagram.com")) return "Instagram";
+      if (host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be") return "YouTube";
+      const parts = host.replace(/^(?:www|m|mobile|play)\./, "").split(".").filter(Boolean);
+      return parts.length >= 2 ? parts[parts.length - 2] : parts[0] || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function getTagGroupLetter(name) {
+    const trimmed = String(name || "").trim();
+    if (!trimmed) return "#";
+    const first = trimmed[0]
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[đĐ]/g, "D")
+      .toUpperCase();
+    return /^[A-Z]$/.test(first) ? first : "#";
+  }
+
+  function groupTagsAlpha(tags) {
+    const sorted = [...tags].sort((a, b) =>
+      String(a.name || "").localeCompare(String(b.name || ""), "vi", { sensitivity: "base" })
+    );
+    const map = new Map();
+    sorted.forEach((t) => {
+      const letter = getTagGroupLetter(t.name);
+      if (!map.has(letter)) map.set(letter, []);
+      map.get(letter).push(t);
+    });
+    return Array.from(map.entries())
+      .sort(([a], [b]) => (a === "#" ? 1 : b === "#" ? -1 : a.localeCompare(b, "en")))
+      .map(([letter, list]) => ({ letter, tags: list }));
   }
 
   function getRadialTags() {
@@ -92,6 +137,22 @@
     .tkc-btn.tkc-inside {
       right: 10px !important;
       bottom: 10px !important;
+    }
+    .tkc-btn.tkc-tiktok-bar {
+      position: relative !important;
+      right: auto !important;
+      bottom: auto !important;
+      margin: 8px auto 0 !important;
+      width: 44px !important;
+      height: 44px !important;
+      z-index: 2147483640 !important;
+      flex-shrink: 0 !important;
+    }
+    .tkc-btn.tkc-top-right {
+      top: 12px !important;
+      right: 12px !important;
+      bottom: auto !important;
+      z-index: 2147483640 !important;
     }
     .tkc-btn:hover {
       transform: scale(1.08) !important;
@@ -200,10 +261,50 @@
     }
     .tkc-popover-list {
       display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
+      flex-direction: column;
+      gap: 8px;
       overflow-y: auto;
-      max-height: 220px;
+      max-height: 240px;
+    }
+    .tkc-group-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    .tkc-group-letter {
+      width: 20px;
+      height: 20px;
+      margin-top: 2px;
+      flex-shrink: 0;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #e5e5e5;
+      font-size: 10px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .tkc-group-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      flex: 1;
+    }
+    .tkc-top5-box {
+      padding-bottom: 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .tkc-top5-label {
+      font-size: 10px;
+      font-weight: 700;
+      color: #fbbf24;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
     }
     .tkc-tag-chip {
       padding: 5px 10px;
@@ -494,7 +595,11 @@
     const target = activePopoverTarget;
     inp.value = "";
     closePopover();
-    saveMediaToServer(target.btn, target.getMedia(), finalTags);
+    if (Array.isArray(target.batchImages) && target.batchImages.length > 0) {
+      saveBatchImagesToServer(target.batchImages, finalTags);
+    } else {
+      saveMediaToServer(target.btn, target.getMedia(), finalTags);
+    }
   });
 
   document.addEventListener("pointerdown", (e) => {
@@ -503,53 +608,232 @@
     }
   });
 
-  function openTagPopover(btn, getMedia) {
-    activePopoverTarget = { btn, getMedia };
+  function openTagPopover(btn, getMedia, batchImages) {
+    activePopoverTarget = { btn, getMedia, batchImages: Array.isArray(batchImages) ? batchImages : null };
     selectedPopoverTags = new Set();
+
+    const defaultSiteTag = getDefaultSiteTag(
+      batchImages ? window.location.href : getMedia()?.sourceUrl
+    );
+    if (defaultSiteTag) {
+      selectedPopoverTags.add(defaultSiteTag);
+    }
     updatePopoverSaveBtn();
 
     const listEl = popover.querySelector(".tkc-popover-list");
     listEl.innerHTML = "";
-    const tags = getTopVideoTags(config.tags.length || 9999);
-    popover.querySelector(".tkc-popover-title").textContent = `Chọn tag (${tags.length} tag)`;
+    const allTags = getTopVideoTags(config.tags.length || 9999);
+    popover.querySelector(".tkc-popover-title").textContent = batchImages
+      ? `Lưu ${batchImages.length} ảnh · Chọn tag${defaultSiteTag ? ` (+${defaultSiteTag})` : ""}`
+      : `Chọn tag (${allTags.length})${defaultSiteTag ? ` · +${defaultSiteTag}` : ""}`;
 
-    if (tags.length === 0) {
+    const makeChip = (t) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      const isInitSelected = Array.from(selectedPopoverTags).some(
+        (s) => s.toLowerCase() === t.name.toLowerCase()
+      );
+      chip.className = isInitSelected ? "tkc-tag-chip selected" : "tkc-tag-chip";
+      chip.innerHTML = `<span>#${t.name}</span><span class="tkc-tag-count">${t.videoCount ?? t.count ?? 0}</span>`;
+      chip.addEventListener("click", () => {
+        const existingKey = Array.from(selectedPopoverTags).find(
+          (s) => s.toLowerCase() === t.name.toLowerCase()
+        );
+        if (existingKey) {
+          selectedPopoverTags.delete(existingKey);
+        } else {
+          selectedPopoverTags.add(t.name);
+        }
+        // Đồng bộ trạng thái selected cho cả nút trùng ở Top 5 & A-Z
+        listEl.querySelectorAll(".tkc-tag-chip").forEach((el) => {
+          const elName = el.dataset.tagName || "";
+          const active = Array.from(selectedPopoverTags).some(
+            (s) => s.toLowerCase() === elName.toLowerCase()
+          );
+          el.classList.toggle("selected", active);
+        });
+        updatePopoverSaveBtn();
+      });
+      chip.dataset.tagName = t.name;
+      return chip;
+    };
+
+    if (allTags.length === 0) {
       listEl.innerHTML = `<span style="font-size:11px;color:#737373;">Chưa có tag nào trên server. Nhập tag mới bên dưới.</span>`;
     } else {
-      tags.forEach((t) => {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "tkc-tag-chip";
-        chip.innerHTML = `<span>#${t.name}</span><span class="tkc-tag-count">${t.videoCount ?? t.count ?? 0}</span>`;
-        chip.addEventListener("click", () => {
-          if (selectedPopoverTags.has(t.name)) {
-            selectedPopoverTags.delete(t.name);
-            chip.classList.remove("selected");
-          } else {
-            selectedPopoverTags.add(t.name);
-            chip.classList.add("selected");
-          }
-          updatePopoverSaveBtn();
-        });
-        listEl.appendChild(chip);
+      // 1. Top 5 tag nhiều video nhất
+      const top5Box = document.createElement("div");
+      top5Box.className = "tkc-top5-box";
+      top5Box.innerHTML = `<div class="tkc-top5-label">🔥 Top 5 nhiều nhất</div>`;
+      const top5Chips = document.createElement("div");
+      top5Chips.className = "tkc-group-chips";
+      allTags.slice(0, 5).forEach((t) => top5Chips.appendChild(makeChip(t)));
+      top5Box.appendChild(top5Chips);
+      listEl.appendChild(top5Box);
+
+      // 2. Toàn bộ tag sắp xếp A -> Z, xuống dòng theo từng chữ cái
+      groupTagsAlpha(allTags).forEach(({ letter, tags: gTags }) => {
+        const row = document.createElement("div");
+        row.className = "tkc-group-row";
+        const badge = document.createElement("span");
+        badge.className = "tkc-group-letter";
+        badge.textContent = letter;
+        const chipsWrap = document.createElement("div");
+        chipsWrap.className = "tkc-group-chips";
+        gTags.forEach((t) => chipsWrap.appendChild(makeChip(t)));
+        row.appendChild(badge);
+        row.appendChild(chipsWrap);
+        listEl.appendChild(row);
       });
     }
 
-    const rect = btn.getBoundingClientRect();
-    const popW = 280;
-    const popH = 340;
-    const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.right - popW));
-    const top = rect.top > popH + 16 ? rect.top - popH - 8 : Math.min(window.innerHeight - popH - 12, rect.bottom + 8);
-    popover.style.left = `${left}px`;
-    popover.style.top = `${Math.max(12, top)}px`;
+    const popW = 296;
+    const popH = 360;
+    if (btn) {
+      const rect = btn.getBoundingClientRect();
+      const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.right - popW));
+      const top = rect.top > popH + 16 ? rect.top - popH - 8 : Math.min(window.innerHeight - popH - 12, rect.bottom + 8);
+      popover.style.left = `${left}px`;
+      popover.style.top = `${Math.max(12, top)}px`;
+    } else {
+      popover.style.left = `${Math.max(12, window.innerWidth - popW - 20)}px`;
+      popover.style.top = "20px";
+    }
     popover.style.display = "flex";
   }
+
+  // Thu thập toàn bộ ảnh chất lượng cao đang hiển thị trên trang hiện tại (dùng cho trang bị chặn mạng server)
+  function collectPageImages() {
+    const urls = [];
+    const seen = new Set();
+    const imgs = document.querySelectorAll("img");
+    imgs.forEach((img) => {
+      const candidates = [
+        img.getAttribute("data-original"),
+        img.getAttribute("data-highres"),
+        img.getAttribute("data-lazy-src"),
+        img.getAttribute("data-src"),
+        img.currentSrc,
+        img.src,
+      ].filter(Boolean);
+
+      const parentA = img.closest("a[href]");
+      const aHref = parentA?.getAttribute("href") || "";
+      if (/\.(?:jpe?g|png|webp|gif)(?:\?.*)?$/i.test(aHref)) {
+        candidates.unshift(aHref);
+      }
+
+      let raw = candidates.find((u) => !u.startsWith("data:"));
+      if (!raw) return;
+
+      let absUrl = "";
+      try {
+        absUrl = new URL(raw, window.location.href).href;
+      } catch {
+        return;
+      }
+      if (!/^https?:\/\//i.test(absUrl)) return;
+
+      const lower = absUrl.toLowerCase();
+      if (
+        lower.endsWith(".svg") ||
+        lower.includes("favicon") ||
+        lower.includes("avatar") ||
+        lower.includes("logo") ||
+        lower.includes("emoji") ||
+        lower.includes("icon") ||
+        lower.includes("banner") ||
+        lower.includes("ads")
+      ) {
+        return;
+      }
+
+      // Nếu ảnh đã tải xong mà quá nhỏ thì bỏ qua (icon/thumb rác)
+      if (img.complete && img.naturalWidth > 0 && (img.naturalWidth < 260 || img.naturalHeight < 200)) {
+        return;
+      }
+
+      if (!seen.has(absUrl)) {
+        seen.add(absUrl);
+        urls.push(absUrl);
+      }
+    });
+    return urls;
+  }
+
+  // Lưu hàng loạt ảnh từ trang đang mở về server
+  async function saveBatchImagesToServer(imageUrls, tags) {
+    const siteTag = getDefaultSiteTag(window.location.href);
+    const mergedTags = [...(tags || [])];
+    if (siteTag && !mergedTags.some((t) => t.toLowerCase() === siteTag.toLowerCase())) {
+      mergedTags.push(siteTag);
+    }
+
+    let okCount = 0;
+    const total = imageUrls.length;
+    showToast(`Đang lưu 0/${total} ảnh...`);
+
+    for (let i = 0; i < total; i++) {
+      const imgUrl = imageUrls[i];
+      const res = await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          {
+            type: "SAVE_MEDIA",
+            payload: {
+              type: "IMAGE",
+              sourceType: "DIRECT_LINK",
+              sourceUrl: window.location.href,
+              mediaUrl: imgUrl,
+              thumbnailUrl: imgUrl,
+              title: document.title,
+              storageMode: "DIRECT_LINK",
+              tags: mergedTags,
+            },
+          },
+          resolve
+        );
+      });
+      if (res?.requireAuth) {
+        openLoginModal(() => saveBatchImagesToServer(imageUrls.slice(i), mergedTags));
+        return;
+      }
+      if (res?.ok) okCount++;
+      if ((i + 1) % 3 === 0 || i + 1 === total) {
+        showToast(`Đang lưu ${i + 1}/${total} ảnh (${okCount} thành công)...`);
+      }
+    }
+
+    showToast(`✓ Đã lưu ${okCount}/${total} ảnh (${mergedTags.map((t) => "#" + t).join(" ")})`, okCount === 0);
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === "SAVE_ALL_PAGE_IMAGES") {
+      if (isOwnServerPage()) {
+        sendResponse({ ok: false, error: "Không quét trên chính trang TikTokMedia" });
+        return;
+      }
+      const images = collectPageImages();
+      if (images.length === 0) {
+        sendResponse({ ok: false, error: "Không tìm thấy ảnh chất lượng cao nào trên trang này" });
+        return;
+      }
+      openTagPopover(null, null, images);
+      sendResponse({ ok: true, count: images.length });
+    }
+  });
 
   // Gửi lệnh lưu media về server qua background.js
   function saveMediaToServer(btn, media, tags) {
     if (!media || !media.sourceUrl) {
       showToast("Không tìm thấy đường dẫn bài viết/video", true);
       return;
+    }
+
+    // Tự động gắn kèm tag tên nền tảng / website (vd: TikTok, X, Pornhub...)
+    const siteTag = getDefaultSiteTag(media.sourceUrl);
+    const mergedTags = [...(tags || [])];
+    if (siteTag && !mergedTags.some((t) => t.toLowerCase() === siteTag.toLowerCase())) {
+      mergedTags.push(siteTag);
     }
 
     const prevText = btn.textContent;
@@ -566,14 +850,14 @@
           thumbnailUrl: media.thumbnailUrl || null,
           title: media.title || document.title,
           storageMode: "DIRECT_LINK",
-          tags,
+          tags: mergedTags,
         },
       },
       (res) => {
         if (!res || !res.ok) {
           btn.textContent = prevText;
           if (res?.requireAuth) {
-            openLoginModal(() => saveMediaToServer(btn, media, tags));
+            openLoginModal(() => saveMediaToServer(btn, media, mergedTags));
             return;
           }
           showToast(`Lỗi: ${res?.error || "Không thể lưu"}`, true);
@@ -583,7 +867,7 @@
         btn.textContent = "✓";
         btn.classList.add("tkc-saved");
         const savedCount = res.count && res.count > 1 ? `${res.count} media ` : "";
-        showToast(`✓ Đã lưu ${savedCount}với tag ${tags.map((t) => "#" + t).join(", ")}`);
+        showToast(`✓ Đã lưu ${savedCount}với tag ${mergedTags.map((t) => "#" + t).join(", ")}`);
         setTimeout(() => {
           btn.textContent = "⚡";
           btn.classList.remove("tkc-saved");
@@ -923,12 +1207,138 @@
     });
   }
 
+  // Quét video & slideshow trên TikTok (For You, Following, Trang chi tiết, Profile)
+  function extractTikTokUrlFromElement(container) {
+    if (/\/(?:video|photo)\/\d+/.test(window.location.pathname)) {
+      return window.location.href;
+    }
+    const directLink = container.querySelector('a[href*="/video/"], a[href*="/photo/"]');
+    if (directLink?.getAttribute("href")) {
+      try {
+        return new URL(directLink.getAttribute("href"), "https://www.tiktok.com").toString();
+      } catch {}
+    }
+    // Lấy videoId từ id của wrapper player (vd: xgwrapper-0-7412345678901234567) + link tác giả /@username
+    const wrapperWithId =
+      container.querySelector('[id^="xgwrapper-"]') ||
+      container.closest('[id^="xgwrapper-"]') ||
+      container;
+    const idMatch = (wrapperWithId.id || "").match(/(\d{15,22})/);
+    const authorLink = container.querySelector('a[href^="/@"], a[href*="tiktok.com/@"]');
+    if (idMatch && authorLink?.getAttribute("href")) {
+      const userMatch = authorLink.getAttribute("href").match(/@[a-zA-Z0-9._]+/);
+      if (userMatch) {
+        return `https://www.tiktok.com/${userMatch[0]}/video/${idMatch[1]}`;
+      }
+    }
+    if (idMatch) {
+      return `https://www.tiktok.com/@tiktok/video/${idMatch[1]}`;
+    }
+    return window.location.href;
+  }
+
+  function scanTikTok() {
+    // 1. Feed For You / Following / Trang xem chi tiết
+    const feedItems = document.querySelectorAll(
+      'article, [data-e2e="recommend-list-item-container"], [data-e2e="browse-video"], [data-e2e="detail-video"]'
+    );
+    feedItems.forEach((item) => {
+      if (item.dataset.tkcAttached === "1") return;
+      const video = item.querySelector("video");
+      if (!video) return;
+      const rect = video.getBoundingClientRect();
+      if (rect.width < 140 || rect.height < 140) return;
+
+      const getMedia = () => {
+        const sourceUrl = extractTikTokUrlFromElement(item);
+        const desc =
+          item.querySelector('[data-e2e="video-desc"], [data-e2e="browse-video-desc"]')?.textContent?.trim() ||
+          document.title;
+        return {
+          sourceType: "TIKTOK",
+          sourceUrl,
+          mediaUrl: "",
+          title: desc.slice(0, 140),
+        };
+      };
+
+      // Ưu tiên chèn thẳng vào cột nút hành động bên phải của TikTok (dưới nút Share/Like) để không bao giờ bị che
+      const likeIcon = item.querySelector('[data-e2e="like-icon"], [data-e2e="browse-like-icon"]');
+      const actionBar = likeIcon?.closest("button")?.parentElement;
+      if (actionBar && actionBar.dataset.tkcAttached !== "1") {
+        actionBar.dataset.tkcAttached = "1";
+        item.dataset.tkcAttached = "1";
+        const btn = createCircularButton(getMedia);
+        btn.classList.add("tkc-tiktok-bar");
+        actionBar.appendChild(btn);
+        return;
+      }
+
+      // Dự phòng: đặt ở góc trên bên phải của item (tránh cụm nút ở góc dưới phải) với z-index cao nhất
+      const hostStyle = window.getComputedStyle(item);
+      if (hostStyle.position === "static") item.style.position = "relative";
+      item.dataset.tkcAttached = "1";
+      const btn = createCircularButton(getMedia);
+      btn.classList.add("tkc-top-right");
+      item.appendChild(btn);
+    });
+
+    // 2. Lưới video trên trang Profile / Tìm kiếm / Khám phá
+    const gridCards = document.querySelectorAll(
+      '[data-e2e="user-post-item"], [data-e2e="search_top-item"], [data-e2e="explore-item"]'
+    );
+    gridCards.forEach((card) => {
+      if (card.dataset.tkcAttached === "1") return;
+      const link = card.querySelector('a[href*="/video/"], a[href*="/photo/"]');
+      if (!link?.getAttribute("href")) return;
+      const cStyle = window.getComputedStyle(card);
+      if (cStyle.position === "static") card.style.position = "relative";
+      card.dataset.tkcAttached = "1";
+      const btn = createCircularButton(() => {
+        const sourceUrl = new URL(link.getAttribute("href"), "https://www.tiktok.com").toString();
+        const img = card.querySelector("img");
+        return {
+          sourceType: "TIKTOK",
+          sourceUrl,
+          mediaUrl: "",
+          thumbnailUrl: img?.src || null,
+          title: img?.alt?.trim() || card.textContent?.trim()?.slice(0, 120) || "TikTok Video",
+        };
+      });
+      btn.classList.add("tkc-top-right");
+      card.appendChild(btn);
+    });
+  }
+
   function scanPage() {
     if (isOwnServerPage()) return;
     if (IS_X) scanTwitter();
     else if (IS_PH) scanPornhub();
+    else if (IS_TIKTOK) scanTikTok();
     else scanGenericWeb();
   }
+
+  // Cầu nối hỗ trợ trang Admin tự lấy HTML qua trình duyệt Chrome khi server bị nhà mạng chặn SNI/Cloudflare
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || !event.data || event.data.type !== "TKC_FETCH_HTML_REQ") return;
+    const isLocalAdmin =
+      window.location.pathname.startsWith("/admin") &&
+      /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(window.location.hostname);
+    if (!isOwnServerPage() && !isLocalAdmin) return;
+    const { reqId, url } = event.data;
+    chrome.runtime.sendMessage({ type: "FETCH_URL_HTML", url }, (res) => {
+      window.postMessage(
+        {
+          type: "TKC_FETCH_HTML_RES",
+          reqId,
+          ok: Boolean(res?.ok),
+          html: res?.html || "",
+          error: res?.error || chrome.runtime.lastError?.message || "Không thể tải trang qua Extension",
+        },
+        window.location.origin
+      );
+    });
+  });
 
   scanPage();
   let scanTimer = null;

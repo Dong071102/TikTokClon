@@ -46,6 +46,7 @@ export interface ScrapeMultipleOptions {
   maxDeepPerUrl?: number;
   delayMs?: number;
   concurrency?: number;
+  prefetchedHtml?: Record<string, string>;
   onProgress?: (progress: ScrapeProgressInfo) => void;
 }
 
@@ -311,6 +312,95 @@ async function extractHentaizEpisodeVideo(
     console.warn("[WEBSCRAPER] Failed to extract hentaiz episode video:", err);
     return null;
   }
+}
+
+// Trích xuất danh sách tập /watch/... từ JSON-LD ItemList trên trang danh mục/thể loại của hentaiz
+function extractHentaizListingEntries(
+  rawHtml: string,
+  origin: string
+): Array<{ url: string; name?: string; image?: string }> {
+  const entries: Array<{ url: string; name?: string; image?: string }> = [];
+  const seen = new Set<string>();
+  const ldRegex = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = ldRegex.exec(rawHtml)) !== null) {
+    try {
+      const data = JSON.parse(m[1]);
+      const list = Array.isArray(data?.itemListElement) ? data.itemListElement : [];
+      for (const el of list) {
+        const item = el?.item || el;
+        const rawUrl = typeof item?.url === "string" ? item.url : "";
+        if (!rawUrl || !rawUrl.includes("/watch/")) continue;
+        const fullUrl = new URL(rawUrl, origin).href;
+        if (!seen.has(fullUrl)) {
+          seen.add(fullUrl);
+          entries.push({
+            url: fullUrl,
+            name: typeof item?.name === "string" ? item.name : undefined,
+            image: typeof item?.image === "string" ? item.image : undefined,
+          });
+        }
+      }
+    } catch {}
+  }
+  return entries;
+}
+
+// Bóc tách hàng loạt video từ trang thể loại / danh sách của hentaiz (vd: /genres/big-boobs, /studios/...)
+async function scrapeHentaizListingPage(
+  parsedUrl: URL,
+  rawHtml: string,
+  pageTitle: string
+): Promise<{ title: string; items: ScrapedMediaItem[] } | null> {
+  if (!parsedUrl.hostname.includes("hentaiz.")) return null;
+  if (rawHtml.includes("hasEmbed:true")) return null;
+
+  const entries = extractHentaizListingEntries(rawHtml, parsedUrl.origin);
+  if (entries.length === 0) return null;
+
+  const ua =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+  const targets = entries.slice(0, 24);
+  const items: ScrapedMediaItem[] = [];
+  const batchSize = 4;
+
+  for (let i = 0; i < targets.length; i += batchSize) {
+    const batch = targets.slice(i, i + batchSize);
+    const settled = await Promise.allSettled(
+      batch.map(async (entry) => {
+        const res = await fetch(entry.url, {
+          headers: { "User-Agent": ua },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!res.ok) return null;
+        const dHtml = await res.text();
+        const extracted = await extractHentaizEpisodeVideo(
+          new URL(entry.url),
+          dHtml,
+          entry.name,
+          entry.image
+        );
+        if (!extracted) return null;
+        return { entry, extracted };
+      })
+    );
+
+    for (const r of settled) {
+      if (r.status === "fulfilled" && r.value) {
+        const { entry, extracted } = r.value;
+        items.push({
+          id: `video-hz-${items.length}-${Math.random().toString(36).substring(2, 7)}`,
+          url: extracted.videoUrl,
+          type: "VIDEO",
+          sourceUrl: entry.url,
+          pageTitle: extracted.title || entry.name || pageTitle,
+          thumbnailUrl: extracted.thumbnailUrl || entry.image,
+        });
+      }
+    }
+  }
+
+  return { title: pageTitle || "HentaiZ", items };
 }
 
 // Cache session CSRF + Cookie cho các site dùng /api/security/context + /api/playback/start (vd: play.zpic.org)
@@ -579,8 +669,221 @@ async function scrapePornhubProfileVideos(
   return { title: pageTitle || "Pornhub Model", items };
 }
 
+// Giải mã luồng HLS trực tiếp từ embed player dạng emb.cd-vs.com/embed/<uuid>
+async function resolveCdVsEmbed(embedUrl: string): Promise<string | null> {
+  try {
+    const parsedEmbed = new URL(embedUrl);
+    const idMatch = parsedEmbed.pathname.match(/\/embed\/([a-zA-Z0-9_-]+)/i);
+    if (!idMatch) return null;
+
+    const videoId = idMatch[1];
+    const ua =
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    const triedIds: string[] = [];
+
+    for (let counter = 0; counter < 5; counter++) {
+      const apiUrl = `${parsedEmbed.origin}/api/get-video?id=${encodeURIComponent(videoId)}&counter=${counter}&tried_ids=${encodeURIComponent(triedIds.join(","))}`;
+      const res = await fetch(apiUrl, {
+        headers: {
+          "User-Agent": ua,
+          Referer: embedUrl,
+          Accept: "application/json, */*",
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) break;
+
+      const data = await res.json();
+      if (data?.server !== undefined && data?.server !== null) {
+        triedIds.push(String(data.server));
+      }
+
+      // type === 1 là player trực tiếp (HLS .m3u8 / MP4)
+      if (data?.type === 1) {
+        const candidates: string[] = [];
+        if (Array.isArray(data.urls)) candidates.push(...data.urls);
+        if (typeof data.url === "string") candidates.push(data.url);
+        const direct = candidates.find(
+          (u) => typeof u === "string" && u.startsWith("http") && (u.includes(".m3u8") || u.includes(".mp4"))
+        );
+        if (direct) return direct;
+      }
+
+      const total = Number(data?.total) || 1;
+      if (counter + 1 >= total) break;
+    }
+  } catch (err) {
+    console.warn("[WEBSCRAPER] Failed to resolve cd-vs embed:", err);
+  }
+  return null;
+}
+
+// Bóc tách video từ trang viet69 (player movieLoader -> POST /get.video.php -> emb.cd-vs.com -> .m3u8)
+export async function extractViet69Video(
+  parsedUrl: URL,
+  rawHtml: string,
+  fallbackTitle?: string,
+  fallbackPoster?: string
+): Promise<{ videoUrl: string; title?: string; thumbnailUrl?: string } | null> {
+  if (!rawHtml.includes("movieLoader") || !rawHtml.includes("data-movie=")) return null;
+
+  // Thu thập danh sách server (movieLoader chính + các nút .video2-btn dự phòng)
+  const servers: Array<{ movieId: string; type: string }> = [];
+  const seen = new Set<string>();
+  const addServer = (movieId: string, type: string) => {
+    const key = `${movieId}:${type}`;
+    if (movieId && !seen.has(key)) {
+      seen.add(key);
+      servers.push({ movieId, type: type || "25" });
+    }
+  };
+
+  const loaderMatch = rawHtml.match(
+    /class=["'][^"']*movieLoader[^"']*["'][^>]*data-movie=["']([^"']+)["'](?:[^>]*data-type=["']([^"']+)["'])?/i
+  );
+  if (loaderMatch?.[1]) {
+    addServer(loaderMatch[1], loaderMatch[2] || "25");
+  }
+
+  const btnRegex =
+    /<button[^>]*class=["'][^"']*video2-btn[^"']*["'][^>]*>/gi;
+  let btnTag;
+  while ((btnTag = btnRegex.exec(rawHtml)) !== null) {
+    const tag = btnTag[0];
+    const vid = tag.match(/data-video=["']([^"']+)["']/i)?.[1];
+    const tp = tag.match(/data-type=["']([^"']+)["']/i)?.[1] || "25";
+    if (vid) addServer(vid, tp);
+  }
+
+  if (servers.length === 0) return null;
+
+  const ua =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+  for (const srv of servers) {
+    try {
+      const endpoint = srv.type === "10" ? "/get.xvideo.php" : "/get.video.php";
+      const res = await fetch(`${parsedUrl.origin}${endpoint}`, {
+        method: "POST",
+        headers: {
+          "User-Agent": ua,
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          Referer: parsedUrl.href,
+          Origin: parsedUrl.origin,
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body: `movie_id=${encodeURIComponent(srv.movieId)}&type=${encodeURIComponent(srv.type)}&index=1`,
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) continue;
+
+      const html = await res.text();
+      // Kiểm tra trực tiếp link .m3u8 / .mp4 nếu server trả về luôn
+      const directMatch = html.match(/https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?/i);
+      if (directMatch?.[0]) {
+        return {
+          videoUrl: unescapeString(directMatch[0]),
+          title: fallbackTitle,
+          thumbnailUrl: fallbackPoster,
+        };
+      }
+
+      const iframeMatch = html.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+      if (iframeMatch?.[1]) {
+        const iframeUrl = new URL(iframeMatch[1], parsedUrl.origin).href;
+        const resolved = await resolveCdVsEmbed(iframeUrl);
+        if (resolved) {
+          return {
+            videoUrl: resolved,
+            title: fallbackTitle,
+            thumbnailUrl: fallbackPoster,
+          };
+        }
+      }
+    } catch {
+      // Thử server tiếp theo
+    }
+  }
+
+  return null;
+}
+
+// Bóc tách hàng loạt video từ trang danh sách / chuyên mục / phân trang của viet69
+async function scrapeViet69ListingPage(
+  parsedUrl: URL,
+  rawHtml: string,
+  pageTitle: string
+): Promise<{ title: string; items: ScrapedMediaItem[] } | null> {
+  if (!parsedUrl.hostname.includes("viet69")) return null;
+  if (rawHtml.includes("movieLoader") && rawHtml.includes("data-movie=")) return null;
+
+  const linkRegex =
+    /<h2[^>]*class=["'][^"']*entry-title[^"']*["'][^>]*>\s*<a[^>]*href=["']([^"']+)["']/gi;
+  const detailUrls: string[] = [];
+  const seen = new Set<string>();
+  let m;
+  while ((m = linkRegex.exec(rawHtml)) !== null) {
+    try {
+      const fullUrl = new URL(m[1], parsedUrl.origin).href;
+      if (fullUrl !== parsedUrl.href && !seen.has(fullUrl)) {
+        seen.add(fullUrl);
+        detailUrls.push(fullUrl);
+      }
+    } catch {}
+  }
+
+  if (detailUrls.length === 0) return null;
+
+  const ua =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+  const targets = detailUrls.slice(0, 30);
+  const items: ScrapedMediaItem[] = [];
+  const batchSize = 4;
+
+  for (let i = 0; i < targets.length; i += batchSize) {
+    const batch = targets.slice(i, i + batchSize);
+    const settled = await Promise.allSettled(
+      batch.map(async (dUrl) => {
+        const res = await fetch(dUrl, {
+          headers: { "User-Agent": ua },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!res.ok) return null;
+        const dHtml = await res.text();
+        const tMatch = dHtml.match(/<title[^>]*>([^<]+)<\/title>/i);
+        const dTitle = tMatch?.[1]?.trim() || pageTitle;
+        const ogImg =
+          dHtml.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+          dHtml.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i)?.[1];
+        const extracted = await extractViet69Video(new URL(dUrl), dHtml, dTitle, ogImg);
+        if (!extracted) return null;
+        return { dUrl, extracted };
+      })
+    );
+
+    for (const r of settled) {
+      if (r.status === "fulfilled" && r.value) {
+        const { dUrl, extracted } = r.value;
+        items.push({
+          id: `video-v69-${items.length}-${Math.random().toString(36).substring(2, 7)}`,
+          url: extracted.videoUrl,
+          type: "VIDEO",
+          sourceUrl: dUrl,
+          pageTitle: extracted.title || pageTitle,
+          thumbnailUrl: extracted.thumbnailUrl,
+        });
+      }
+    }
+  }
+
+  return { title: pageTitle || "Viet69", items };
+}
+
 // Bóc tách media từ 1 URL trang web đơn lẻ
-export async function scrapeSingleWebUrl(targetUrl: string): Promise<{
+export async function scrapeSingleWebUrl(
+  targetUrl: string,
+  prefetchedHtml?: Record<string, string>
+): Promise<{
   title: string;
   items: ScrapedMediaItem[];
   error?: string;
@@ -685,32 +988,39 @@ export async function scrapeSingleWebUrl(targetUrl: string): Promise<{
   }
 
   try {
-    const fetchHeaders: Record<string, string> = {
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-      Accept:
-        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,video/*,*/*;q=0.8",
-      "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
-    };
-    if (parsedUrl.hostname.includes("pornhub.com")) {
-      fetchHeaders["Cookie"] = "accessAgeDisclaimerPH=1";
-    }
+    const cachedHtml = prefetchedHtml?.[parsedUrl.href] || prefetchedHtml?.[targetUrl.trim()];
+    let rawHtml = "";
 
-    const response = await fetch(parsedUrl.href, {
-      headers: fetchHeaders,
-      redirect: "follow",
-      signal: AbortSignal.timeout(15000), // Timeout 15 giây mỗi trang
-    });
-
-    if (!response.ok) {
-      return {
-        title: "",
-        items: [],
-        error: `HTTP ${response.status}: ${response.statusText}`,
+    if (typeof cachedHtml === "string" && cachedHtml.length > 0) {
+      rawHtml = cachedHtml;
+    } else {
+      const fetchHeaders: Record<string, string> = {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        Accept:
+          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,video/*,*/*;q=0.8",
+        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
       };
-    }
+      if (parsedUrl.hostname.includes("pornhub.com")) {
+        fetchHeaders["Cookie"] = "accessAgeDisclaimerPH=1";
+      }
 
-    const rawHtml = await response.text();
+      const response = await fetch(parsedUrl.href, {
+        headers: fetchHeaders,
+        redirect: "follow",
+        signal: AbortSignal.timeout(15000), // Timeout 15 giây mỗi trang
+      });
+
+      if (!response.ok) {
+        return {
+          title: "",
+          items: [],
+          error: `HTTP ${response.status}: ${response.statusText}`,
+        };
+      }
+
+      rawHtml = await response.text();
+    }
     const html = unescapeString(rawHtml);
 
     // 1. Trích xuất Tiêu đề trang web
@@ -798,6 +1108,11 @@ export async function scrapeSingleWebUrl(targetUrl: string): Promise<{
           ],
         };
       }
+    } else if (parsedUrl.hostname.includes("hentaiz.")) {
+      const hzListing = await scrapeHentaizListingPage(parsedUrl, rawHtml, title);
+      if (hzListing && hzListing.items.length > 0) {
+        return hzListing;
+      }
     }
 
     // 1.4 Trích xuất VIDEO từ trang zpic.org (cả trang danh sách ?page=2 lẫn trang video đơn lẻ)
@@ -824,6 +1139,33 @@ export async function scrapeSingleWebUrl(targetUrl: string): Promise<{
       const zpicListing = await scrapeZpicListingPage(parsedUrl, rawHtml, title);
       if (zpicListing && zpicListing.items.length > 0) {
         return zpicListing;
+      }
+    }
+
+    // 1.5 Trích xuất VIDEO từ trang viet69 (cả bài video đơn lẻ lẫn trang danh sách/chuyên mục)
+    if (rawHtml.includes("movieLoader") && rawHtml.includes("data-movie=")) {
+      const v69Video = await extractViet69Video(parsedUrl, rawHtml, title, defaultPoster);
+      if (v69Video) {
+        const finalTitle = v69Video.title || title || parsedUrl.href;
+        const finalPoster = v69Video.thumbnailUrl || defaultPoster;
+        return {
+          title: finalTitle,
+          items: [
+            {
+              id: `video-v69-0-${Math.random().toString(36).substring(2, 7)}`,
+              url: v69Video.videoUrl,
+              type: "VIDEO",
+              sourceUrl: parsedUrl.href,
+              pageTitle: finalTitle,
+              thumbnailUrl: finalPoster,
+            },
+          ],
+        };
+      }
+    } else if (parsedUrl.hostname.includes("viet69")) {
+      const v69Listing = await scrapeViet69ListingPage(parsedUrl, rawHtml, title);
+      if (v69Listing && v69Listing.items.length > 0) {
+        return v69Listing;
       }
     }
 
@@ -1199,14 +1541,24 @@ export function extractInternalDetailLinks(html: string, baseUrl: string): strin
 
       const slugParts = path.split("/").filter(Boolean);
       const isMultiSegmentPost = slugParts.length >= 2 && /\d+/.test(path);
+      // Hỗ trợ bài viết WordPress gắn rel="bookmark" (tránh bắt nhầm link chuyên mục dạng /may-bay-ba-gia/)
+      const isWordPressPost = /\brel=["']bookmark["']/i.test(match[0]);
 
-      const isPost = hasId || hasVideoSubpath || hasPostExt || hasVideoQuery || isMultiSegmentPost;
+      const isPost =
+        hasId || hasVideoSubpath || hasPostExt || hasVideoQuery || isMultiSegmentPost || isWordPressPost;
 
       if (isPost && u.href !== parsedBase.href) {
         detailUrls.add(u.href);
       }
     } catch {
       // bỏ qua URL lỗi
+    }
+  }
+
+  // Bổ sung link bài viết/tập phim từ JSON-LD ItemList (vd: các trang SvelteKit như hentaiz.taxi/genres/...)
+  for (const entry of extractHentaizListingEntries(html, parsedBase.origin)) {
+    if (entry.url !== parsedBase.href) {
+      detailUrls.add(entry.url);
     }
   }
 
@@ -1326,6 +1678,7 @@ export async function scrapeMultipleWebUrls(
             /<(?:video\b)/i.test(html) ||
             /<meta[^>]+(?:property|name)=["'](?:og:video|twitter:player:stream)["']/i.test(html) ||
             /itemprop=["'](?:embedURL|embedUrl)["']/i.test(html) ||
+            (html.includes("movieLoader") && html.includes("data-movie=")) ||
             /\/\d{3,}\/?$/.test(new URL(url).pathname);
 
           // Nếu chính trang này có video, luôn đưa chính nó vào vị trí đầu tiên
@@ -1386,7 +1739,7 @@ export async function scrapeMultipleWebUrls(
   for (let i = 0; i < finalUrlsToScrape.length; i += concurrency) {
     const chunk = finalUrlsToScrape.slice(i, i + concurrency);
     const chunkResults = await Promise.allSettled(
-      chunk.map((url) => scrapeSingleWebUrl(url))
+      chunk.map((url) => scrapeSingleWebUrl(url, options?.prefetchedHtml))
     );
     results.push(...chunkResults);
 

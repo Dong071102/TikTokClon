@@ -39,8 +39,8 @@ export async function POST(request: Request) {
     const saved = await saveUploadedFile(file);
 
     const tagNames = rawTags
-      .split(/[,;\s]+/)
-      .map((t) => t.trim().replace(/^#/, ""))
+      .split(/[,;\n]+/)
+      .map((t) => t.trim().replace(/^#/, "").replace(/\s+/g, " "))
       .filter(Boolean);
 
     const mediaItem = await prisma.$transaction(async (tx) => {

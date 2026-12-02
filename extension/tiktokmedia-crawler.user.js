@@ -25,6 +25,7 @@
   const HOST = window.location.hostname.toLowerCase();
   const IS_X = HOST === "x.com" || HOST.endsWith(".x.com") || HOST === "twitter.com" || HOST.endsWith(".twitter.com");
   const IS_PH = HOST === "pornhub.com" || HOST.endsWith(".pornhub.com");
+  const IS_TIKTOK = HOST === "tiktok.com" || HOST.endsWith(".tiktok.com");
 
   // Storage wrapper tương thích Userscripts (iOS Safari), Stay, Tampermonkey, Violentmonkey
   const store = {
@@ -189,6 +190,44 @@
       .slice(0, limit);
   }
 
+  function getDefaultSiteTag(sourceUrl) {
+    try {
+      const host = new URL(sourceUrl || window.location.href).hostname.toLowerCase();
+      if (host === "tiktok.com" || host.endsWith(".tiktok.com")) return "TikTok";
+      if (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com")) return "X";
+      if (host === "pornhub.com" || host.endsWith(".pornhub.com")) return "Pornhub";
+      if (host === "redtube.com" || host.endsWith(".redtube.com")) return "RedTube";
+      if (host === "youporn.com" || host.endsWith(".youporn.com")) return "YouPorn";
+      if (host === "reddit.com" || host.endsWith(".reddit.com")) return "Reddit";
+      if (host === "instagram.com" || host.endsWith(".instagram.com")) return "Instagram";
+      if (host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be") return "YouTube";
+      const parts = host.replace(/^(?:www|m|mobile|play)\./, "").split(".").filter(Boolean);
+      return parts.length >= 2 ? parts[parts.length - 2] : parts[0] || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function getTagGroupLetter(name) {
+    const trimmed = String(name || "").trim();
+    if (!trimmed) return "#";
+    const first = trimmed[0].normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "D").toUpperCase();
+    return /^[A-Z]$/.test(first) ? first : "#";
+  }
+
+  function groupTagsAlpha(tags) {
+    const sorted = [...tags].sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "vi", { sensitivity: "base" }));
+    const map = new Map();
+    sorted.forEach((t) => {
+      const letter = getTagGroupLetter(t.name);
+      if (!map.has(letter)) map.set(letter, []);
+      map.get(letter).push(t);
+    });
+    return Array.from(map.entries())
+      .sort(([a], [b]) => (a === "#" ? 1 : b === "#" ? -1 : a.localeCompare(b, "en")))
+      .map(([letter, list]) => ({ letter, tags: list }));
+  }
+
   function getRadialTags() {
     if (Array.isArray(config.quickTags) && config.quickTags.length > 0) {
       return config.quickTags.slice(0, 10).map((name) => ({ name }));
@@ -229,6 +268,8 @@
       transition: transform 0.14s ease, background 0.14s ease !important;
     }
     .tkc-btn.tkc-inside { right: 10px !important; bottom: 10px !important; }
+    .tkc-btn.tkc-tiktok-bar { position: relative !important; right: auto !important; bottom: auto !important; margin: 8px auto 0 !important; width: 44px !important; height: 44px !important; z-index: 2147483640 !important; flex-shrink: 0 !important; }
+    .tkc-btn.tkc-top-right { top: 12px !important; right: 12px !important; bottom: auto !important; z-index: 2147483640 !important; }
     .tkc-btn.tkc-saved { background: rgba(16, 185, 129, 0.95) !important; border-color: #6ee7b7 !important; color: #000 !important; }
     .tkc-toast {
       position: fixed; top: max(16px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
@@ -263,7 +304,12 @@
     }
     .tkc-popover-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700; gap: 6px; }
     .tkc-icon-btn { background: transparent; border: none; color: #a3a3a3; cursor: pointer; font-size: 15px; padding: 4px 6px; border-radius: 8px; }
-    .tkc-popover-list { display: flex; flex-wrap: wrap; gap: 6px; overflow-y: auto; max-height: 230px; -webkit-overflow-scrolling: touch; }
+    .tkc-popover-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 240px; -webkit-overflow-scrolling: touch; }
+    .tkc-group-row { display: flex; align-items: flex-start; gap: 6px; }
+    .tkc-group-letter { width: 20px; height: 20px; margin-top: 2px; flex-shrink: 0; border-radius: 6px; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.15); color: #e5e5e5; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+    .tkc-group-chips { display: flex; flex-wrap: wrap; gap: 5px; flex: 1; }
+    .tkc-top5-box { padding-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,0.1); display: flex; flex-direction: column; gap: 5px; }
+    .tkc-top5-label { font-size: 10px; font-weight: 700; color: #fbbf24; text-transform: uppercase; letter-spacing: 0.04em; }
     .tkc-tag-chip {
       padding: 6px 11px; border-radius: 9999px; background: #1f1f23; border: 1px solid rgba(255,255,255,0.12);
       color: #f5f5f5; font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
@@ -522,38 +568,65 @@
   function openTagPopover(btn, getMedia) {
     activePopoverTarget = { btn, getMedia };
     selectedPopoverTags = new Set();
+    const defaultSiteTag = getDefaultSiteTag(getMedia()?.sourceUrl);
+    if (defaultSiteTag) selectedPopoverTags.add(defaultSiteTag);
     updatePopoverSaveBtn();
 
     const listEl = popover.querySelector(".tkc-popover-list");
     listEl.innerHTML = "";
-    const tags = getTopVideoTags(config.tags.length || 9999);
-    popover.querySelector(".tkc-popover-title").textContent = `Chọn tag (${tags.length})`;
+    const allTags = getTopVideoTags(config.tags.length || 9999);
+    popover.querySelector(".tkc-popover-title").textContent = `Chọn tag (${allTags.length})${defaultSiteTag ? ` · +${defaultSiteTag}` : ""}`;
 
-    if (tags.length === 0) {
+    const makeChip = (t) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      const isInitSelected = Array.from(selectedPopoverTags).some((s) => s.toLowerCase() === t.name.toLowerCase());
+      chip.className = isInitSelected ? "tkc-tag-chip selected" : "tkc-tag-chip";
+      chip.dataset.tagName = t.name;
+      chip.innerHTML = `<span>#${t.name}</span><span class="tkc-tag-count">${t.videoCount ?? t.count ?? 0}</span>`;
+      chip.addEventListener("click", () => {
+        const existingKey = Array.from(selectedPopoverTags).find((s) => s.toLowerCase() === t.name.toLowerCase());
+        if (existingKey) selectedPopoverTags.delete(existingKey);
+        else selectedPopoverTags.add(t.name);
+        listEl.querySelectorAll(".tkc-tag-chip").forEach((el) => {
+          const active = Array.from(selectedPopoverTags).some((s) => s.toLowerCase() === (el.dataset.tagName || "").toLowerCase());
+          el.classList.toggle("selected", active);
+        });
+        updatePopoverSaveBtn();
+      });
+      return chip;
+    };
+
+    if (allTags.length === 0) {
       listEl.innerHTML = `<span style="font-size:12px;color:#737373;">Chưa có tag nào. Nhập tag mới bên dưới.</span>`;
     } else {
-      tags.forEach((t) => {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "tkc-tag-chip";
-        chip.innerHTML = `<span>#${t.name}</span><span class="tkc-tag-count">${t.videoCount ?? t.count ?? 0}</span>`;
-        chip.addEventListener("click", () => {
-          if (selectedPopoverTags.has(t.name)) {
-            selectedPopoverTags.delete(t.name);
-            chip.classList.remove("selected");
-          } else {
-            selectedPopoverTags.add(t.name);
-            chip.classList.add("selected");
-          }
-          updatePopoverSaveBtn();
-        });
-        listEl.appendChild(chip);
+      const top5Box = document.createElement("div");
+      top5Box.className = "tkc-top5-box";
+      top5Box.innerHTML = `<div class="tkc-top5-label">🔥 Top 5 nhiều nhất</div>`;
+      const top5Chips = document.createElement("div");
+      top5Chips.className = "tkc-group-chips";
+      allTags.slice(0, 5).forEach((t) => top5Chips.appendChild(makeChip(t)));
+      top5Box.appendChild(top5Chips);
+      listEl.appendChild(top5Box);
+
+      groupTagsAlpha(allTags).forEach(({ letter, tags: gTags }) => {
+        const row = document.createElement("div");
+        row.className = "tkc-group-row";
+        const badge = document.createElement("span");
+        badge.className = "tkc-group-letter";
+        badge.textContent = letter;
+        const chipsWrap = document.createElement("div");
+        chipsWrap.className = "tkc-group-chips";
+        gTags.forEach((t) => chipsWrap.appendChild(makeChip(t)));
+        row.appendChild(badge);
+        row.appendChild(chipsWrap);
+        listEl.appendChild(row);
       });
     }
 
     const rect = btn.getBoundingClientRect();
     const popW = Math.min(310, window.innerWidth - 24);
-    const popH = 340;
+    const popH = 360;
     const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.right - popW));
     const top = rect.top > popH + 16 ? rect.top - popH - 8 : Math.min(window.innerHeight - popH - 12, rect.bottom + 8);
     popover.style.left = `${left}px`;
@@ -566,6 +639,12 @@
       showToast("Không tìm thấy đường dẫn bài viết/video", true);
       return;
     }
+    const siteTag = getDefaultSiteTag(media.sourceUrl);
+    const mergedTags = [...(tags || [])];
+    if (siteTag && !mergedTags.some((t) => t.toLowerCase() === siteTag.toLowerCase())) {
+      mergedTags.push(siteTag);
+    }
+
     const prevText = btn.textContent;
     btn.textContent = "…";
 
@@ -586,7 +665,7 @@
           thumbnailUrl: media.thumbnailUrl || null,
           title: media.title || document.title,
           storageMode: "DIRECT_LINK",
-          tags,
+          tags: mergedTags,
         }),
       });
 
@@ -594,7 +673,7 @@
         btn.textContent = prevText;
         await store.remove("token");
         config.token = "";
-        openLoginModal(() => saveMediaToServer(btn, media, tags));
+        openLoginModal(() => saveMediaToServer(btn, media, mergedTags));
         return;
       }
 
@@ -605,7 +684,7 @@
       btn.textContent = "✓";
       btn.classList.add("tkc-saved");
       const countTxt = res.json.count > 1 ? `${res.json.count} media ` : "";
-      showToast(`✓ Đã lưu ${countTxt}với tag ${tags.map((t) => "#" + t).join(", ")}`);
+      showToast(`✓ Đã lưu ${countTxt}với tag ${mergedTags.map((t) => "#" + t).join(", ")}`);
       refreshTagsFromServer().catch(() => {});
       setTimeout(() => {
         btn.textContent = "⚡";
@@ -842,10 +921,83 @@
     });
   }
 
+  function extractTikTokUrlFromElement(container) {
+    if (/\/(?:video|photo)\/\d+/.test(window.location.pathname)) return window.location.href;
+    const directLink = container.querySelector('a[href*="/video/"], a[href*="/photo/"]');
+    if (directLink?.getAttribute("href")) {
+      try { return new URL(directLink.getAttribute("href"), "https://www.tiktok.com").toString(); } catch {}
+    }
+    const wrapperWithId = container.querySelector('[id^="xgwrapper-"]') || container.closest('[id^="xgwrapper-"]') || container;
+    const idMatch = (wrapperWithId.id || "").match(/(\d{15,22})/);
+    const authorLink = container.querySelector('a[href^="/@"], a[href*="tiktok.com/@"]');
+    if (idMatch && authorLink?.getAttribute("href")) {
+      const userMatch = authorLink.getAttribute("href").match(/@[a-zA-Z0-9._]+/);
+      if (userMatch) return `https://www.tiktok.com/${userMatch[0]}/video/${idMatch[1]}`;
+    }
+    if (idMatch) return `https://www.tiktok.com/@tiktok/video/${idMatch[1]}`;
+    return window.location.href;
+  }
+
+  function scanTikTok() {
+    document
+      .querySelectorAll('article, [data-e2e="recommend-list-item-container"], [data-e2e="browse-video"], [data-e2e="detail-video"]')
+      .forEach((item) => {
+        if (item.dataset.tkcAttached === "1") return;
+        const video = item.querySelector("video");
+        if (!video) return;
+        const rect = video.getBoundingClientRect();
+        if (rect.width < 140 || rect.height < 140) return;
+
+        const getMedia = () => {
+          const desc = item.querySelector('[data-e2e="video-desc"], [data-e2e="browse-video-desc"]')?.textContent?.trim() || document.title;
+          return { sourceType: "TIKTOK", sourceUrl: extractTikTokUrlFromElement(item), mediaUrl: "", title: desc.slice(0, 140) };
+        };
+
+        const likeIcon = item.querySelector('[data-e2e="like-icon"], [data-e2e="browse-like-icon"]');
+        const actionBar = likeIcon?.closest("button")?.parentElement;
+        if (actionBar && actionBar.dataset.tkcAttached !== "1") {
+          actionBar.dataset.tkcAttached = "1";
+          item.dataset.tkcAttached = "1";
+          const btn = createCircularButton(getMedia);
+          btn.classList.add("tkc-tiktok-bar");
+          actionBar.appendChild(btn);
+          return;
+        }
+
+        if (window.getComputedStyle(item).position === "static") item.style.position = "relative";
+        item.dataset.tkcAttached = "1";
+        const btn = createCircularButton(getMedia);
+        btn.classList.add("tkc-top-right");
+        item.appendChild(btn);
+      });
+    document
+      .querySelectorAll('[data-e2e="user-post-item"], [data-e2e="search_top-item"], [data-e2e="explore-item"]')
+      .forEach((card) => {
+        if (card.dataset.tkcAttached === "1") return;
+        const link = card.querySelector('a[href*="/video/"], a[href*="/photo/"]');
+        if (!link?.getAttribute("href")) return;
+        if (window.getComputedStyle(card).position === "static") card.style.position = "relative";
+        card.dataset.tkcAttached = "1";
+        const btn = createCircularButton(() => {
+          const img = card.querySelector("img");
+          return {
+            sourceType: "TIKTOK",
+            sourceUrl: new URL(link.getAttribute("href"), "https://www.tiktok.com").toString(),
+            mediaUrl: "",
+            thumbnailUrl: img?.src || null,
+            title: img?.alt?.trim() || card.textContent?.trim()?.slice(0, 120) || "TikTok Video",
+          };
+        });
+        btn.classList.add("tkc-top-right");
+        card.appendChild(btn);
+      });
+  }
+
   function scanPage() {
     if (isOwnServerPage()) return;
     if (IS_X) scanTwitter();
     else if (IS_PH) scanPornhub();
+    else if (IS_TIKTOK) scanTikTok();
     else scanGenericWeb();
   }
 

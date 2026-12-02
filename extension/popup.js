@@ -7,6 +7,7 @@ const passwordInput = document.getElementById("password");
 const loginBtn = document.getElementById("loginBtn");
 const refreshBtn = document.getElementById("refreshBtn");
 const logoutBtn = document.getElementById("logoutBtn");
+const saveAllImagesBtn = document.getElementById("saveAllImagesBtn");
 const infoServer = document.getElementById("infoServer");
 const infoUser = document.getElementById("infoUser");
 const infoTags = document.getElementById("infoTags");
@@ -86,5 +87,23 @@ logoutBtn.addEventListener("click", () => {
   chrome.runtime.sendMessage({ type: "LOGOUT" }, () => {
     clearMsg();
     render({ serverUrl: serverUrlInput.value });
+  });
+});
+
+saveAllImagesBtn.addEventListener("click", () => {
+  clearMsg();
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const tab = tabs?.[0];
+    if (!tab?.id) {
+      showMsg("Không tìm thấy tab đang mở", "error");
+      return;
+    }
+    chrome.tabs.sendMessage(tab.id, { type: "SAVE_ALL_PAGE_IMAGES" }, (res) => {
+      if (chrome.runtime.lastError || !res?.ok) {
+        showMsg(res?.error || "Hãy tải lại (F5) trang web rồi thử lại", "error");
+        return;
+      }
+      window.close();
+    });
   });
 });

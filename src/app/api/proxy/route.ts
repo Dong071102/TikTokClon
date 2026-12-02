@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { execFile } from "child_process";
 import { prisma } from "@/lib/prisma";
 import { extractTubeMediaFromText } from "@/lib/tubeExtractor";
+import { extractViet69Video } from "@/lib/webScraper";
 
 const CURL_BIN = process.platform === "win32" ? "curl.exe" : "curl";
 
@@ -119,6 +120,9 @@ export async function GET(request: NextRequest) {
       } else if (parsedUrl.hostname.includes("ypncdn.com") || parsedUrl.hostname.includes("youporn.com")) {
         reqHeaders["Referer"] = "https://www.youporn.com/";
         reqHeaders["Origin"] = "https://www.youporn.com";
+      } else if (parsedUrl.hostname.includes("cd-vs.com")) {
+        reqHeaders["Referer"] = "https://emb.cd-vs.com/";
+        reqHeaders["Origin"] = "https://emb.cd-vs.com";
       } else {
         reqHeaders["Referer"] = parsedUrl.origin + "/";
       }
@@ -132,6 +136,7 @@ export async function GET(request: NextRequest) {
       activeUrl.includes("pornhub.com") ||
       activeUrl.includes("rdtcdn.com") ||
       activeUrl.includes("ypncdn.com");
+    const isCdVsCdn = activeUrl.includes("cd-vs.com");
 
     const upstream: {
       status: number;
@@ -152,7 +157,7 @@ export async function GET(request: NextRequest) {
     };
 
     const loadUpstream = async (target: string) => {
-      if (isTubeCdn) {
+      if (isTubeCdn || isCdVsCdn) {
         try {
           const cRes = await fetchViaCurl(target, reqHeaders);
           upstream.status = cRes.status;
@@ -182,8 +187,8 @@ export async function GET(request: NextRequest) {
 
     await loadUpstream(activeUrl);
 
-    // Tự động làm mới token stream cho các trang tube (Pornhub, RedTube, YouPorn...) khi link hết hạn (410/403)
-    if ((upstream.status === 410 || upstream.status === 403) && isTubeCdn) {
+    // Tự động làm mới token stream khi link ký hết hạn (410/403) cho Pornhub/RedTube/YouPorn và cd-vs.com (viet69)
+    if ((upstream.status === 410 || upstream.status === 403) && (isTubeCdn || isCdVsCdn)) {
       try {
         const mediaRecord = await prisma.mediaItem.findFirst({
           where: { mediaUrl: activeUrl },
@@ -201,7 +206,9 @@ export async function GET(request: NextRequest) {
           });
           if (pageRes.ok) {
             const pageHtml = await pageRes.text();
-            const refreshed = extractTubeMediaFromText(pageHtml);
+            const refreshed = isCdVsCdn
+              ? await extractViet69Video(new URL(mediaRecord.sourceUrl), pageHtml)
+              : extractTubeMediaFromText(pageHtml);
             if (refreshed?.videoUrl) {
               activeUrl = refreshed.videoUrl;
               prisma.mediaItem
@@ -285,9 +292,11 @@ export async function GET(request: NextRequest) {
     // Nếu là phân đoạn video TS bị ngụy trang thành .png, .jpg (chuẩn các web phim sex/streaming)
     if (
       activeUrl.includes(".ts") ||
-      /\bIMG_.*_\d+\.(png|jpg|bin)\b/i.test(activeUrl) ||
+      /\b(?:IMG_.*_|file-|seg-|chunk-)\d+\.(?:png|jpg|bin)\b/i.test(activeUrl) ||
       (Boolean(range) && activeUrl.includes(".png")) ||
-      (contentType.startsWith("image/") && activeUrl.includes(".png") && (activeUrl.includes("cdn-") || activeUrl.includes("_vid.")))
+      (contentType.startsWith("image/") &&
+        activeUrl.includes(".png") &&
+        (activeUrl.includes("cdn-") || activeUrl.includes("_vid.") || activeUrl.includes("cd-vs.com")))
     ) {
       contentType = "video/mp2t";
     }

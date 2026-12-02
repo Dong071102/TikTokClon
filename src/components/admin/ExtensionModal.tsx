@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Download, X, Plus, Loader2, CheckCircle2, AlertCircle, Tag as TagIcon } from "lucide-react";
+import { groupTagsAlphabetically } from "@/lib/mediaUtils";
 
 interface TagOption {
   id: string;
@@ -218,26 +219,62 @@ export default function ExtensionModal({
               </button>
             </form>
 
-            {/* Chọn nhanh từ tag có sẵn trong DB */}
+            {/* Chọn nhanh từ tag có sẵn trong DB (Top 5 + A->Z) */}
             {availableTags.length > 0 && (
-              <div className="max-h-32 overflow-y-auto flex flex-wrap gap-1.5 pt-1">
-                {availableTags.map((t) => {
-                  const selected = quickTags.some((q) => q.toLowerCase() === t.name.toLowerCase());
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => toggleTag(t.name)}
-                      className={`px-2.5 py-1 rounded-full text-xs border transition ${
-                        selected
-                          ? "bg-blue-600 border-blue-400 text-white font-semibold"
-                          : "bg-neutral-900 border-neutral-800 text-neutral-300 hover:border-neutral-600 hover:text-white"
-                      }`}
-                    >
-                      #{t.name} <span className="opacity-60 text-[10px]">({t.count})</span>
-                    </button>
-                  );
-                })}
+              <div className="max-h-44 overflow-y-auto space-y-2.5 pt-1">
+                <div className="pb-2 border-b border-neutral-800 space-y-1.5">
+                  <div className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">
+                    🔥 Top 5 nhiều nhất
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableTags.slice(0, 5).map((t) => {
+                      const selected = quickTags.some((q) => q.toLowerCase() === t.name.toLowerCase());
+                      return (
+                        <button
+                          key={`ext-top-${t.id}`}
+                          type="button"
+                          onClick={() => toggleTag(t.name)}
+                          className={`px-2.5 py-1 rounded-full text-xs border transition ${
+                            selected
+                              ? "bg-amber-400 border-amber-300 text-black font-bold"
+                              : "bg-amber-500/10 border-amber-500/35 text-amber-300 hover:bg-amber-500/25"
+                          }`}
+                        >
+                          #{t.name} <span className="opacity-70 text-[10px]">({t.count})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {groupTagsAlphabetically(availableTags).map(({ letter, tags: groupTags }) => (
+                    <div key={letter} className="flex items-start gap-2">
+                      <span className="w-5 h-5 mt-0.5 shrink-0 rounded-md bg-neutral-800 border border-neutral-700 text-[10px] font-bold text-neutral-300 flex items-center justify-center">
+                        {letter}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5 flex-1">
+                        {groupTags.map((t) => {
+                          const selected = quickTags.some((q) => q.toLowerCase() === t.name.toLowerCase());
+                          return (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => toggleTag(t.name)}
+                              className={`px-2.5 py-1 rounded-full text-xs border transition ${
+                                selected
+                                  ? "bg-blue-600 border-blue-400 text-white font-semibold"
+                                  : "bg-neutral-900 border-neutral-800 text-neutral-300 hover:border-neutral-600 hover:text-white"
+                              }`}
+                            >
+                              #{t.name} <span className="opacity-60 text-[10px]">({t.count})</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

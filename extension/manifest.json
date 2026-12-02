@@ -1,22 +1,32 @@
 {
-  "manifest_version": 3,
-  "name": "TikTokMedia Quick Crawler",
-  "version": "2.1.0",
-  "description": "Lưu nhanh video và hình ảnh từ X (Twitter), Pornhub và mọi trang web về server TikTokMedia với vòng chọn tag nhanh.",
-  "permissions": ["storage"],
-  "host_permissions": ["<all_urls>"],
-  "background": {
-    "service_worker": "background.js"
-  },
-  "action": {
-    "default_popup": "popup.html",
-    "default_title": "TikTokMedia Quick Crawler"
-  },
-  "content_scripts": [
-    {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["content.js"],
-      "run_at": "document_idle"
-    }
-  ]
-}
+    "manifest_version": 3,
+    "name": "TikTokMedia Quick Crawler",
+    "version": "2.3.0",
+    "description": "Lưu nhanh video và hình ảnh từ TikTok, X (Twitter), Pornhub và mọi trang web về server TikTokMedia (hỗ trợ lưu hàng loạt toàn bộ ảnh trên trang).",
+    "permissions": [
+      "storage",
+      "activeTab"
+    ],
+    "host_permissions": [
+      "<all_urls>"
+    ],
+    "background": {
+      "service_worker": "background.js"
+    },
+    "action": {
+      "default_popup": "popup.html",
+      "default_title": "TikTokMedia Quick Crawler"
+    },
+    "content_scripts": [
+      {
+        "matches": [
+          "http://*/*",
+          "https://*/*"
+        ],
+        "js": [
+          "content.js"
+        ],
+        "run_at": "document_idle"
+      }
+    ]
+  }

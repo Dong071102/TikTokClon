@@ -39,11 +39,11 @@ import {
   Download,
 } from "lucide-react";
 import Link from "next/link";
-import { AdminBrowserView } from "@/components/admin/AdminBrowserView";
 import AdminUsersTab from "@/components/admin/AdminUsersTab";
 import ReplaceDomainModal from "@/components/admin/ReplaceDomainModal";
 import ExtensionModal from "@/components/admin/ExtensionModal";
-import { formatDuration, getQualityTag, formatResolutionText, formatFileSize } from "@/lib/mediaUtils";
+import ManageTagsModal from "@/components/admin/ManageTagsModal";
+import { formatDuration, getQualityTag, formatResolutionText, formatFileSize, groupTagsAlphabetically } from "@/lib/mediaUtils";
 
 function renderAdminTextWithLinks(text?: string | null) {
   if (!text) return null;
@@ -424,7 +424,7 @@ function ParsedVideoPlayer({
 
 export default function AdminDashboardPage() {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<"link" | "browser" | "web_images" | "upload" | "list" | "users">("link");
+  const [activeTab, setActiveTab] = useState<"link" | "web_images" | "upload" | "list" | "users">("link");
   const [user, setUser] = useState<{ userId?: string; email: string; username: string; role?: "ADMIN" | "CLIENT" } | null>(null);
 
   // States cho Tab 1: Thêm từ Link
@@ -525,6 +525,7 @@ export default function AdminDashboardPage() {
   const [searchTitle, setSearchTitle] = useState("");
   const [showReplaceDomainModal, setShowReplaceDomainModal] = useState(false);
   const [showExtensionModal, setShowExtensionModal] = useState(false);
+  const [showManageTagsModal, setShowManageTagsModal] = useState(false);
   const [listFormatFilter, setListFormatFilter] = useState<"ALL" | "IMAGE" | "GALLERY" | "VIDEO" | "SMALL_IMAGE" | "ERROR_VIDEO">("ALL");
   const [formatCounts, setFormatCounts] = useState<{ all: number; video: number; gallery: number; image: number; smallImage?: number }>({
     all: 0,
@@ -658,7 +659,7 @@ export default function AdminDashboardPage() {
 
     try {
       const tags = tagsInput
-        .split(/[,;\s]+/)
+        .split(/[,;\n]+/)
         .map((t) => t.trim())
         .filter(Boolean);
 
@@ -792,7 +793,30 @@ export default function AdminDashboardPage() {
       message: "Đang khởi tạo trình cào dữ liệu...",
     });
 
-    try {
+    const fetchHtmlViaExtension = (
+      urlToFetch: string
+    ): Promise<{ html: string | null; responded: boolean; error?: string }> =>
+      new Promise((resolve) => {
+        const reqId = `tkc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const timer = setTimeout(() => {
+          window.removeEventListener("message", onMsg);
+          resolve({ html: null, responded: false });
+        }, 10000);
+        const onMsg = (ev: MessageEvent) => {
+          if (ev.source !== window || ev.data?.type !== "TKC_FETCH_HTML_RES" || ev.data?.reqId !== reqId) return;
+          clearTimeout(timer);
+          window.removeEventListener("message", onMsg);
+          resolve({
+            html: ev.data.ok && ev.data.html ? String(ev.data.html) : null,
+            responded: true,
+            error: ev.data.error,
+          });
+        };
+        window.addEventListener("message", onMsg);
+        window.postMessage({ type: "TKC_FETCH_HTML_REQ", reqId, url: urlToFetch }, window.location.origin);
+      });
+
+    const executeScrape = async (prefetchedHtml?: Record<string, string>) => {
       const res = await fetch("/api/admin/scrape-web-images", {
         method: "POST",
         headers: {
@@ -805,6 +829,7 @@ export default function AdminDashboardPage() {
           maxDeepPerUrl,
           delayMs: crawlDelayMs,
           concurrency: crawlConcurrency,
+          ...(prefetchedHtml ? { prefetchedHtml } : {}),
         }),
       });
 
@@ -857,6 +882,57 @@ export default function AdminDashboardPage() {
       if (!res.ok && !json) throw new Error("Không thể bóc tách media từ trang web");
       if (json?.error) throw new Error(json.error);
       if (!json?.data) throw new Error("Không nhận được dữ liệu media từ máy chủ");
+      return json;
+    };
+
+    try {
+      let json: any = null;
+      try {
+        json = await executeScrape();
+      } catch (serverErr: any) {
+        // Fallback tự động qua Chrome Extension khi server bị nhà mạng/Cloudflare chặn kết nối
+        const rawUrls = targetUrl
+          .split(/[\r\n,]+/)
+          .map((u) => u.trim())
+          .filter((u) => /^https?:\/\//i.test(u));
+
+        if (rawUrls.length > 0 && rawUrls.length <= 5) {
+          setScrapeProgress({
+            stage: "scraping",
+            current: 0,
+            total: rawUrls.length,
+            percent: 35,
+            currentUrl: rawUrls[0],
+            foundImages: 0,
+            foundVideos: 0,
+            message: "Server bị chặn kết nối, đang tự động tải qua trình duyệt Chrome (Extension)...",
+          });
+
+          const prefetched: Record<string, string> = {};
+          let anyResponded = false;
+          let lastExtError = "";
+          for (const u of rawUrls) {
+            const extRes = await fetchHtmlViaExtension(u);
+            if (extRes.responded) anyResponded = true;
+            if (extRes.error) lastExtError = extRes.error;
+            if (extRes.html) prefetched[u] = extRes.html;
+          }
+
+          if (Object.keys(prefetched).length > 0) {
+            json = await executeScrape(prefetched);
+          } else if (!anyResponded) {
+            throw new Error(
+              `${serverErr.message} (Server bị chặn mạng và Chrome Extension chưa phản hồi — hãy Reload Extension bản 2.3.0 rồi F5 lại trang Admin)`
+            );
+          } else {
+            throw new Error(
+              `${serverErr.message} (Trình duyệt Chrome cũng không tải được HTML: ${lastExtError || "bị chặn"})`
+            );
+          }
+        } else {
+          throw serverErr;
+        }
+      }
 
       const items = json.data.items || [];
       const pages = json.data.pages || [];
@@ -1041,7 +1117,7 @@ export default function AdminDashboardPage() {
 
     try {
       const tags = webGalleryTags
-        .split(/[,;\s]+/)
+        .split(/[,;\n]+/)
         .map((t) => t.trim().replace(/^#/, ""))
         .filter(Boolean);
 
@@ -1099,7 +1175,7 @@ export default function AdminDashboardPage() {
 
     try {
       const tags = webGalleryTags
-        .split(/[,;\s]+/)
+        .split(/[,;\n]+/)
         .map((t) => t.trim().replace(/^#/, ""))
         .filter(Boolean);
 
@@ -1170,7 +1246,7 @@ export default function AdminDashboardPage() {
 
     try {
       const tags = webGalleryTags
-        .split(/[,;\s]+/)
+        .split(/[,;\n]+/)
         .map((t) => t.trim().replace(/^#/, ""))
         .filter(Boolean);
 
@@ -1625,7 +1701,7 @@ export default function AdminDashboardPage() {
   const handleBulkAssignTags = async () => {
     if (selectedMediaIds.length === 0) return;
     const splitTags = bulkTagInput
-      .split(/[,;\s]+/)
+      .split(/[,;\n]+/)
       .map((t) => t.trim().replace(/^#/, ""))
       .filter(Boolean);
 
@@ -1694,7 +1770,7 @@ export default function AdminDashboardPage() {
     setIsSavingTags(true);
     try {
       const splitTags = editingTagsInput
-        .split(/[,;\s]+/)
+        .split(/[,;\n]+/)
         .map((t) => t.trim().replace(/^#/, ""))
         .filter(Boolean);
 
@@ -1726,7 +1802,7 @@ export default function AdminDashboardPage() {
     if (availableTags.length === 0) return null;
 
     const currentTags = selectedString
-      .split(/[,;\s]+/)
+      .split(/[,;\n]+/)
       .map((t) => t.trim().replace(/^#/, "").toLowerCase())
       .filter(Boolean);
 
@@ -1738,13 +1814,13 @@ export default function AdminDashboardPage() {
       if (currentTags.includes(lowerName)) {
         // Nếu đã có thì bỏ chọn
         updated = selectedString
-          .split(/[,;\s]+/)
+          .split(/[,;\n]+/)
           .map((t) => t.trim().replace(/^#/, ""))
           .filter((t) => t.toLowerCase() !== lowerName);
       } else {
         // Nếu chưa có thì thêm vào
         const existing = selectedString
-          .split(/[,;\s]+/)
+          .split(/[,;\n]+/)
           .map((t) => t.trim().replace(/^#/, ""))
           .filter(Boolean);
         updated = [...existing, cleanName];
@@ -1761,11 +1837,14 @@ export default function AdminDashboardPage() {
         )
       : availableTags;
 
+    const top5Tags = !query ? availableTags.slice(0, 5) : [];
+    const alphaGroups = groupTagsAlphabetically(filteredTags);
+
     return (
       <div className="mt-2.5 space-y-2">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[11px] text-neutral-400 font-medium">
           <div className="flex items-center gap-1.5">
-            <span>Chọn nhanh từ tag có sẵn:</span>
+            <span>Chọn nhanh từ tag có sẵn (hỗ trợ có dấu &amp; khoảng trắng, tách bằng dấu phẩy):</span>
             {filteredTags.length > 0 && query && (
               <span className="text-[10px] text-neutral-400 bg-neutral-800 px-1.5 py-0.2 rounded-full">
                 {filteredTags.length} kết quả
@@ -1773,7 +1852,7 @@ export default function AdminDashboardPage() {
             )}
           </div>
           <span className="text-[10px] text-amber-400 font-semibold flex items-center gap-1">
-            <span>🔥</span> Top 5 tag nhiều nhất
+            <span>🔥</span> Top 5 + A→Z
           </span>
         </div>
 
@@ -1799,8 +1878,8 @@ export default function AdminDashboardPage() {
           )}
         </div>
 
-        {/* Danh sách Tag Chips */}
-        <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto no-scrollbar p-2 bg-neutral-950/70 rounded-xl border border-neutral-800">
+        {/* Danh sách Tag Chips: Top 5 ở trên + Nhóm A->Z xuống dòng theo từng chữ cái */}
+        <div className="max-h-52 overflow-y-auto no-scrollbar p-2.5 bg-neutral-950/70 rounded-xl border border-neutral-800 space-y-2.5">
           {filteredTags.length === 0 ? (
             <div className="w-full flex items-center justify-between p-2 text-xs text-neutral-400">
               <span>Không tìm thấy tag &quot;{tagFilterQuery}&quot;</span>
@@ -1817,45 +1896,77 @@ export default function AdminDashboardPage() {
               </button>
             </div>
           ) : (
-            filteredTags.map((t) => {
-              // Xác định vị trí top 5 dựa theo index trong danh sách gốc availableTags
-              const originalIndex = availableTags.findIndex((item) => item.id === t.id);
-              const isTop5 = originalIndex >= 0 && originalIndex < 5;
-              const isSelected = currentTags.includes(t.name.toLowerCase());
+            <>
+              {top5Tags.length > 0 && (
+                <div className="pb-2 border-b border-neutral-800/80 space-y-1.5">
+                  <div className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">
+                    🔥 Top 5 nhiều nhất
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {top5Tags.map((t) => {
+                      const isSelected = currentTags.includes(t.name.toLowerCase());
+                      return (
+                        <button
+                          key={`top-${t.id}`}
+                          type="button"
+                          onClick={() => handleToggle(t.name)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition active:scale-95 ${
+                            isSelected
+                              ? "bg-amber-500 border-amber-400 text-black font-bold shadow-md shadow-amber-500/20"
+                              : "bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
+                          }`}
+                        >
+                          <span>#{t.name}</span>
+                          <span
+                            className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                              isSelected ? "bg-black/20 text-black" : "bg-amber-500/25 text-amber-200"
+                            }`}
+                          >
+                            {t.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => handleToggle(t.name)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition active:scale-95 ${
-                    isSelected
-                      ? isTop5
-                        ? "bg-amber-500 border-amber-400 text-black font-bold shadow-md shadow-amber-500/20"
-                        : "bg-blue-600 border-blue-500 text-white font-bold"
-                      : isTop5
-                      ? "bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
-                      : "bg-neutral-800/80 border-neutral-700 text-neutral-300 hover:bg-neutral-700 hover:text-white"
-                  }`}
-                >
-                  {isTop5 && <span>🔥</span>}
-                  <span>#{t.name}</span>
-                  <span
-                    className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                      isSelected
-                        ? isTop5
-                          ? "bg-black/20 text-black"
-                          : "bg-white/20 text-white"
-                        : isTop5
-                        ? "bg-amber-500/25 text-amber-200"
-                        : "bg-neutral-700 text-neutral-400"
-                    }`}
-                  >
-                    {t.count}
-                  </span>
-                </button>
-              );
-            })
+              <div className="space-y-2">
+                {alphaGroups.map(({ letter, tags: groupTags }) => (
+                  <div key={letter} className="flex items-start gap-2">
+                    <span className="w-5 h-5 mt-0.5 shrink-0 rounded-md bg-neutral-800 border border-neutral-700 text-[10px] font-bold text-neutral-300 flex items-center justify-center">
+                      {letter}
+                    </span>
+                    <div className="flex flex-wrap gap-1.5 flex-1">
+                      {groupTags.map((t) => {
+                        const isSelected = currentTags.includes(t.name.toLowerCase());
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => handleToggle(t.name)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition active:scale-95 ${
+                              isSelected
+                                ? "bg-blue-600 border-blue-500 text-white font-bold"
+                                : "bg-neutral-800/80 border-neutral-700 text-neutral-300 hover:bg-neutral-700 hover:text-white"
+                            }`}
+                          >
+                            <span>#{t.name}</span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                                isSelected ? "bg-white/20 text-white" : "bg-neutral-700 text-neutral-400"
+                              }`}
+                            >
+                              {t.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
           )}
         </div>
       </div>
@@ -1877,6 +1988,15 @@ export default function AdminDashboardPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowManageTagsModal(true)}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-xs font-semibold text-amber-300 transition-all active:scale-95 border border-amber-500/30 shadow-sm"
+            title="Sửa tên / gộp / xóa tag"
+          >
+            <Tag className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Quản lý Tag</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowExtensionModal(true)}
@@ -1911,6 +2031,19 @@ export default function AdminDashboardPage() {
         />
       )}
 
+      {showManageTagsModal && (
+        <ManageTagsModal
+          tags={availableTags}
+          onClose={() => setShowManageTagsModal(false)}
+          onChanged={() => {
+            loadExistingTags();
+            if (activeTab === "list") {
+              loadMediaList(mediaPage, searchTag, listFormatFilter, mediaLimit, searchTitle);
+            }
+          }}
+        />
+      )}
+
       {/* Navigation Tabs (Cho phép cuộn ngang mượt mà trên điện thoại hẹp) */}
       <div className="shrink-0 border-b border-white/10 bg-neutral-950 px-4 flex gap-6 text-sm font-medium overflow-x-auto no-scrollbar">
         <button
@@ -1923,18 +2056,6 @@ export default function AdminDashboardPage() {
         >
           <LinkIcon className="w-4 h-4" />
           <span>Thêm từ Link (X, TikTok...)</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab("browser")}
-          className={`py-3.5 flex items-center gap-2 border-b-2 transition whitespace-nowrap shrink-0 ${
-            activeTab === "browser"
-              ? "border-white text-white font-semibold"
-              : "border-transparent text-neutral-400 hover:text-white"
-          }`}
-        >
-          <Globe className="w-4 h-4" />
-          <span>Trình duyệt (Xem & Lưu nhanh)</span>
         </button>
 
         <button
@@ -1987,16 +2108,9 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* Main Tab Content - Cuộn dọc mượt mà trên mọi điện thoại */}
-      <main className={`flex-1 ${activeTab === "browser" ? "max-w-7xl" : "max-w-5xl"} w-full mx-auto p-4 sm:p-6 pb-32 sm:pb-16 overflow-y-auto overscroll-contain select-text`}>
+      <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 pb-32 sm:pb-16 overflow-y-auto overscroll-contain select-text">
         {/* TAB PHÂN QUYỀN & TÀI KHOẢN */}
         {activeTab === "users" && <AdminUsersTab currentUserId={user?.userId} />}
-
-        {/* TAB TRÌNH DUYỆT WEB */}
-        {activeTab === "browser" && (
-          <div className="w-full">
-            <AdminBrowserView />
-          </div>
-        )}
 
         {/* TAB 1: THÊM TỪ LINK */}
         {activeTab === "link" && (

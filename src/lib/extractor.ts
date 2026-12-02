@@ -141,17 +141,36 @@ function parseFxTwitterResponse(data: any): ExtractedMedia | null {
   };
 }
 
-// 2. Phân tích link TikTok
+// 2. Phân tích link TikTok (hỗ trợ cả Video không logo HD lẫn Album ảnh slideshow)
 export async function extractTikTokMedia(url: string): Promise<ExtractedMedia | null> {
   try {
-    const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}`, {
+    const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`, {
       signal: AbortSignal.timeout(12000),
     });
     if (!res.ok) return null;
     const data = await res.json();
     if (data.code !== 0 || !data.data) return null;
 
-    const playUrl = data.data.play || data.data.wmplay;
+    // Nếu là bài đăng slideshow nhiều ảnh trên TikTok
+    if (Array.isArray(data.data.images) && data.data.images.length > 0) {
+      const imgs = data.data.images.filter((u: unknown) => typeof u === "string" && u.startsWith("http"));
+      if (imgs.length > 0) {
+        return {
+          sourceType: "TIKTOK",
+          type: "IMAGE",
+          mediaUrl: imgs[0],
+          thumbnailUrl: data.data.cover || imgs[0],
+          title: data.data.title || undefined,
+          allMedia: imgs.map((imgUrl: string) => ({
+            type: "IMAGE" as const,
+            mediaUrl: imgUrl,
+            thumbnailUrl: imgUrl,
+          })),
+        };
+      }
+    }
+
+    const playUrl = data.data.hdplay || data.data.play || data.data.wmplay;
     if (!playUrl) return null;
 
     return {

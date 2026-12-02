@@ -157,6 +157,25 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return;
       }
 
+      if (msg.type === "FETCH_URL_HTML") {
+        const targetUrl = String(msg.url || "").trim();
+        if (!/^https?:\/\//i.test(targetUrl)) {
+          sendResponse({ ok: false, error: "URL không hợp lệ" });
+          return;
+        }
+        const res = await fetch(targetUrl, {
+          credentials: "include",
+          redirect: "follow",
+        });
+        if (!res.ok) {
+          sendResponse({ ok: false, error: `HTTP ${res.status}` });
+          return;
+        }
+        const html = await res.text();
+        sendResponse({ ok: true, html, finalUrl: res.url || targetUrl });
+        return;
+      }
+
       sendResponse({ ok: false, error: "Unknown message type" });
     } catch (err) {
       if (err && (err.status === 401 || err.status === 403)) {
