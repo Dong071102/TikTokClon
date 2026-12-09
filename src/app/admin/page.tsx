@@ -492,6 +492,11 @@ export default function AdminDashboardPage() {
     }>
   >([]);
   const [selectedMediaUrls, setSelectedMediaUrls] = useState<string[]>([]);
+  const [scrapedRenderLimit, setScrapedRenderLimit] = useState(48);
+  const pendingMetaRef = useRef<
+    Record<string, { duration?: number; width?: number; height?: number; playable?: boolean; error?: boolean }>
+  >({});
+  const metaFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [mediaTypeFilter, setMediaTypeFilter] = useState<"ALL" | "IMAGE" | "VIDEO" | "ERROR_VIDEO" | "SMALL_IMAGE">("ALL");
   const [webStorageMode, setWebStorageMode] = useState<"DIRECT_LINK" | "LOCAL_STORAGE">("DIRECT_LINK");
   const [webGalleryTitle, setWebGalleryTitle] = useState("");
@@ -526,6 +531,7 @@ export default function AdminDashboardPage() {
   const [showReplaceDomainModal, setShowReplaceDomainModal] = useState(false);
   const [showExtensionModal, setShowExtensionModal] = useState(false);
   const [showManageTagsModal, setShowManageTagsModal] = useState(false);
+  const [showMobileTools, setShowMobileTools] = useState(false);
   const [listFormatFilter, setListFormatFilter] = useState<"ALL" | "IMAGE" | "GALLERY" | "VIDEO" | "SMALL_IMAGE" | "ERROR_VIDEO">("ALL");
   const [formatCounts, setFormatCounts] = useState<{ all: number; video: number; gallery: number; image: number; smallImage?: number }>({
     all: 0,
@@ -582,29 +588,48 @@ export default function AdminDashboardPage() {
     }
   }, []);
 
-  // Kiểm tra auth & tải tags
+  // Kiểm tra auth & tải tags (chỉ chuyển sang login khi thật sự 401/403, tránh tự logout giả khi mạng/server bận)
   useEffect(() => {
-    fetch("/api/auth/me", { credentials: "include" })
-      .then((res) => {
-        if (!res.ok) window.location.href = "/admin/login";
-        return res.json();
-      })
-      .then((data) => {
-        if (!data?.authenticated) {
+    let cancelled = false;
+    const verifySession = async (attempt = 1): Promise<void> => {
+      try {
+        const res = await fetch("/api/auth/me", { credentials: "include" });
+        if (cancelled) return;
+        if (res.status === 401 || res.status === 403) {
           window.location.href = "/admin/login";
           return;
         }
-        if (data.user?.role !== "ADMIN") {
+        if (!res.ok) {
+          if (attempt < 2) {
+            setTimeout(() => verifySession(attempt + 1), 1500);
+          }
+          return;
+        }
+        const data = await res.json();
+        if (cancelled) return;
+        if (data?.authenticated === false) {
+          window.location.href = "/admin/login";
+          return;
+        }
+        if (data?.user?.role && data.user.role !== "ADMIN") {
           window.location.href = "/";
           return;
         }
-        setUser(data.user);
-      })
-      .catch(() => {
-        window.location.href = "/admin/login";
-      });
+        if (data?.user) {
+          setUser(data.user);
+        }
+      } catch {
+        if (!cancelled && attempt < 2) {
+          setTimeout(() => verifySession(attempt + 1), 1500);
+        }
+      }
+    };
 
+    verifySession();
     loadExistingTags();
+    return () => {
+      cancelled = true;
+    };
   }, [loadExistingTags]);
 
   const handleLogout = async () => {
@@ -782,6 +807,8 @@ export default function AdminDashboardPage() {
     setScrapedMediaItems([]);
     setSelectedMediaUrls([]);
     setScrapedPages([]);
+    setMediaMetaMap({});
+    setScrapedRenderLimit(48);
     setScrapeProgress({
       stage: "init",
       current: 0,
@@ -976,10 +1003,21 @@ export default function AdminDashboardPage() {
 
   const updateMediaMeta = useCallback(
     (url: string, meta: { duration?: number; width?: number; height?: number; playable?: boolean; error?: boolean }) => {
-      setMediaMetaMap((prev) => ({
-        ...prev,
-        [url]: { ...prev[url], ...meta },
-      }));
+      pendingMetaRef.current[url] = { ...pendingMetaRef.current[url], ...meta };
+      if (!metaFlushTimerRef.current) {
+        metaFlushTimerRef.current = setTimeout(() => {
+          const batch = pendingMetaRef.current;
+          pendingMetaRef.current = {};
+          metaFlushTimerRef.current = null;
+          setMediaMetaMap((prev) => {
+            const next = { ...prev };
+            for (const [k, v] of Object.entries(batch)) {
+              next[k] = { ...next[k], ...v };
+            }
+            return next;
+          });
+        }, 250);
+      }
     },
     []
   );
@@ -1976,48 +2014,57 @@ export default function AdminDashboardPage() {
   return (
     <div className="fixed inset-0 w-full h-[100dvh] bg-neutral-950 text-white flex flex-col overflow-hidden select-none">
       {/* Top Header */}
-      <header className="shrink-0 border-b border-white/10 bg-neutral-950/90 backdrop-blur-xl z-30 px-4 py-3 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="p-2 rounded-xl bg-white/10 text-white border border-white/10">
+      <header className="shrink-0 border-b border-white/[0.08] bg-neutral-950/95 backdrop-blur-xl z-30 px-3 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 sm:py-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="p-2 rounded-xl bg-white/[0.08] text-white border border-white/10 shrink-0">
             <PlaySquare className="w-5 h-5" />
           </div>
-          <div>
-            <h1 className="font-bold text-base leading-tight tracking-tight">TikTok Media Admin</h1>
-            <p className="text-xs text-neutral-400">{user?.email || "Admin Dashboard"}</p>
+          <div className="min-w-0">
+            <h1 className="font-bold text-sm sm:text-base leading-tight tracking-tight truncate">
+              TikTok Media
+              <span className="hidden sm:inline"> Admin</span>
+            </h1>
+            <p className="text-[11px] sm:text-xs text-neutral-400 truncate">
+              {user?.email || "Admin Dashboard"}
+            </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setShowManageTagsModal(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-xs font-semibold text-amber-300 transition-all active:scale-95 border border-amber-500/30 shadow-sm"
+            aria-label="Quản lý Tag"
+            className="flex items-center justify-center gap-1.5 h-10 w-10 sm:h-auto sm:w-auto sm:px-3.5 sm:py-1.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-xs font-semibold text-amber-300 transition-all active:scale-95 border border-amber-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             title="Sửa tên / gộp / xóa tag"
           >
-            <Tag className="w-3.5 h-3.5" />
+            <Tag className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
             <span className="hidden sm:inline">Quản lý Tag</span>
           </button>
           <button
             type="button"
             onClick={() => setShowExtensionModal(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-blue-600/20 hover:bg-blue-600/35 text-xs font-semibold text-blue-300 transition-all active:scale-95 border border-blue-500/30 shadow-sm"
-            title="Tải & hướng dẫn cài Extension lưu nhanh X / Pornhub"
+            aria-label="Extension"
+            className="flex items-center justify-center gap-1.5 h-10 w-10 sm:h-auto sm:w-auto sm:px-3.5 sm:py-1.5 rounded-full bg-blue-600/20 hover:bg-blue-600/35 text-xs font-semibold text-blue-300 transition-all active:scale-95 border border-blue-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+            title="Tải & hướng dẫn cài Extension"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
             <span className="hidden sm:inline">Extension</span>
           </button>
           <Link
             href="/"
             target="_blank"
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-all active:scale-95 border border-white/10 shadow-sm"
+            aria-label="Xem Feed"
+            className="flex items-center justify-center gap-1.5 h-10 px-3 sm:h-auto sm:px-3.5 sm:py-1.5 rounded-full bg-white text-black hover:bg-neutral-200 text-xs font-bold transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
-            <span>Xem Feed</span>
-            <ExternalLink className="w-3.5 h-3.5 text-neutral-300" />
+            <span>Feed</span>
+            <ExternalLink className="w-3.5 h-3.5" />
           </Link>
           <button
             onClick={handleLogout}
+            aria-label="Đăng xuất"
             title="Đăng xuất"
-            className="p-2 rounded-full hover:bg-white/10 text-neutral-400 hover:text-rose-400 transition active:scale-95"
+            className="flex items-center justify-center h-10 w-10 sm:h-auto sm:w-auto sm:p-2 rounded-full bg-white/[0.05] sm:bg-transparent hover:bg-white/10 text-neutral-400 hover:text-rose-400 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
           >
             <LogOut className="w-4 h-4" />
           </button>
@@ -2044,8 +2091,8 @@ export default function AdminDashboardPage() {
         />
       )}
 
-      {/* Navigation Tabs (Cho phép cuộn ngang mượt mà trên điện thoại hẹp) */}
-      <div className="shrink-0 border-b border-white/10 bg-neutral-950 px-4 flex gap-6 text-sm font-medium overflow-x-auto no-scrollbar">
+      {/* Desktop Navigation Tabs (Mobile dùng Bottom Navigation Bar bên dưới) */}
+      <div className="hidden sm:flex shrink-0 border-b border-white/10 bg-neutral-950 px-4 gap-6 text-sm font-medium overflow-x-auto no-scrollbar">
         <button
           onClick={() => setActiveTab("link")}
           className={`py-3.5 flex items-center gap-2 border-b-2 transition whitespace-nowrap shrink-0 ${
@@ -2108,19 +2155,19 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* Main Tab Content - Cuộn dọc mượt mà trên mọi điện thoại */}
-      <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 pb-32 sm:pb-16 overflow-y-auto overscroll-contain select-text">
+      <main className="flex-1 max-w-5xl w-full mx-auto px-3 py-3.5 sm:p-6 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:pb-16 overflow-y-auto overscroll-contain select-text">
         {/* TAB PHÂN QUYỀN & TÀI KHOẢN */}
         {activeTab === "users" && <AdminUsersTab currentUserId={user?.userId} />}
 
         {/* TAB 1: THÊM TỪ LINK */}
         {activeTab === "link" && (
-          <div className="space-y-6">
-            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 shadow-sm">
-              <h2 className="text-lg font-bold mb-1 flex items-center gap-2">
-                <LinkIcon className="w-5 h-5 text-blue-400" />
+          <div className="space-y-4 sm:space-y-6">
+            <div className="bg-neutral-900/90 border border-white/[0.08] rounded-2xl p-4 sm:p-6 shadow-sm">
+              <h2 className="text-base sm:text-lg font-bold mb-1 flex items-center gap-2">
+                <LinkIcon className="w-5 h-5 text-blue-400 shrink-0" />
                 <span>Bóc tách Link đa nền tảng</span>
               </h2>
-              <p className="text-xs text-neutral-400 mb-4">
+              <p className="text-xs text-neutral-400 mb-4 leading-relaxed">
                 Hỗ trợ link bài đăng X (Twitter), TikTok, Instagram, YouTube Shorts hoặc link trực tiếp ảnh/video.
               </p>
 
@@ -2132,7 +2179,7 @@ export default function AdminDashboardPage() {
                       : "bg-red-500/10 text-red-400 border border-red-500/20"
                   }`}
                 >
-                  {linkMsg.type === "success" ? <Check className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
+                  {linkMsg.type === "success" ? <Check className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
                   <span>{linkMsg.text}</span>
                 </div>
               )}
@@ -2140,15 +2187,15 @@ export default function AdminDashboardPage() {
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <input
                   type="text"
-                  placeholder="Dán link hoặc mã script/embed (ví dụ: https://..., hoặc đoạn flashvars_...)"
+                  placeholder="Dán link hoặc mã script/embed (ví dụ: https://...)"
                   value={inputUrl}
                   onChange={(e) => setInputUrl(e.target.value)}
-                  className="flex-1 px-4 py-3 bg-neutral-800 border border-neutral-700 rounded-xl text-white placeholder-neutral-500 text-sm focus:outline-none focus:border-blue-500 transition"
+                  className="flex-1 min-h-[44px] px-4 py-3 bg-neutral-800/90 border border-neutral-700 rounded-xl text-white placeholder-neutral-500 text-base sm:text-sm focus:outline-none focus:border-blue-500 transition"
                 />
                 <button
                   onClick={handleParseUrl}
                   disabled={isParsing || !inputUrl.trim()}
-                  className="px-6 py-3 bg-blue-600 hover:bg-blue-500 active:scale-95 disabled:opacity-50 text-white font-medium rounded-xl text-sm transition flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20"
+                  className="w-full sm:w-auto min-h-[44px] px-6 py-3 bg-blue-600 hover:bg-blue-500 active:scale-[0.98] disabled:opacity-50 text-white font-semibold rounded-xl text-sm transition flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20"
                 >
                   {isParsing ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Bóc tách link</span>}
                 </button>
@@ -2592,10 +2639,10 @@ export default function AdminDashboardPage() {
                   <div>
                     <textarea
                       rows={3}
-                      placeholder="Dán 1 hoặc nhiều link trang web (mỗi link trên 1 dòng hoặc cách nhau bằng dấu phẩy)&#10;https://example.com/gallery/page-1&#10;https://example.com/gallery/page-2&#10;https://example.com/gallery/page-3"
+                      placeholder="Dán 1 hoặc nhiều link trang web (mỗi link trên 1 dòng hoặc cách nhau bằng dấu phẩy)&#10;https://example.com/gallery/page-1&#10;https://example.com/gallery/page-2"
                       value={webScrapeUrl}
                       onChange={(e) => setWebScrapeUrl(e.target.value)}
-                      className="w-full px-4 py-3 bg-neutral-800 border border-neutral-700 rounded-xl text-white placeholder-neutral-500 text-sm focus:outline-none focus:border-blue-500 transition resize-y font-mono"
+                      className="w-full px-3.5 sm:px-4 py-3 bg-neutral-800/90 border border-neutral-700 rounded-xl text-white placeholder-neutral-500 text-base sm:text-sm focus:outline-none focus:border-blue-500 transition resize-y font-mono"
                     />
                   </div>
 
@@ -2640,13 +2687,13 @@ export default function AdminDashboardPage() {
                         Kiểm soát tốc độ & Khoảng nghỉ (Chống máy chủ chặn bot / 429):
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 text-xs pl-6 sm:pl-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-neutral-400">Khoảng nghỉ (Delay):</span>
+                    <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3 text-xs sm:pl-0">
+                      <div className="flex items-center justify-between sm:justify-start gap-2">
+                        <span className="text-neutral-400 shrink-0">Khoảng nghỉ:</span>
                         <select
                           value={crawlDelayMs}
                           onChange={(e) => setCrawlDelayMs(Number(e.target.value))}
-                          className="bg-neutral-800 border border-neutral-700 text-white rounded-lg px-2.5 py-1 text-xs focus:outline-none focus:border-blue-500 font-medium cursor-pointer"
+                          className="min-h-[38px] sm:min-h-0 bg-neutral-800 border border-neutral-700 text-white rounded-lg px-2.5 py-1.5 sm:py-1 text-xs focus:outline-none focus:border-blue-500 font-medium cursor-pointer"
                         >
                           <option value={2000}>2.0 giây (Siêu an toàn)</option>
                           <option value={1500}>1.5 giây (Rất an toàn)</option>
@@ -2655,14 +2702,14 @@ export default function AdminDashboardPage() {
                           <option value={0}>0 giây (Nhanh tối đa)</option>
                         </select>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-neutral-400">Luồng song song:</span>
+                      <div className="flex items-center justify-between sm:justify-start gap-2">
+                        <span className="text-neutral-400 shrink-0">Luồng song song:</span>
                         <select
                           value={crawlConcurrency}
                           onChange={(e) => setCrawlConcurrency(Number(e.target.value))}
-                          className="bg-neutral-800 border border-neutral-700 text-white rounded-lg px-2.5 py-1 text-xs focus:outline-none focus:border-blue-500 font-medium cursor-pointer"
+                          className="min-h-[38px] sm:min-h-0 bg-neutral-800 border border-neutral-700 text-white rounded-lg px-2.5 py-1.5 sm:py-1 text-xs focus:outline-none focus:border-blue-500 font-medium cursor-pointer"
                         >
-                          <option value={1}>1 luồng (Tuần tự - Chống chặn tốt nhất)</option>
+                          <option value={1}>1 luồng (Tuần tự)</option>
                           <option value={2}>2 luồng (Cân bằng)</option>
                           <option value={3}>3 luồng</option>
                           <option value={5}>5 luồng</option>
@@ -3002,11 +3049,19 @@ export default function AdminDashboardPage() {
                     )}
                   </div>
 
-                  {/* Grid hiển thị các media items */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 max-h-[520px] overflow-y-auto no-scrollbar p-1">
-                    {displayedItems.map((item, idx) => {
-                      const isSelected = selectedMediaUrls.includes(item.url);
-                      const selectedIndex = selectedMediaUrls.indexOf(item.url);
+                  {/* Grid hiển thị các media items (phân mảnh render tối đa scrapedRenderLimit mục để không tràn RAM/crash trên điện thoại) */}
+                  {(() => {
+                    const selectedIndexMap = new Map<string, number>();
+                    selectedMediaUrls.forEach((u, i) => selectedIndexMap.set(u, i));
+                    const visibleItems = displayedItems.slice(0, scrapedRenderLimit);
+                    const remainingCount = displayedItems.length - visibleItems.length;
+
+                    return (
+                      <>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5 sm:gap-3 max-h-[520px] overflow-y-auto no-scrollbar p-1">
+                    {visibleItems.map((item, idx) => {
+                      const selectedIndex = selectedIndexMap.get(item.url) ?? -1;
+                      const isSelected = selectedIndex !== -1;
 
                       return (
                         <div
@@ -3026,6 +3081,7 @@ export default function AdminDashboardPage() {
                                   src={item.thumbnailUrl}
                                   alt="Video Poster"
                                   referrerPolicy="no-referrer"
+                                  decoding="async"
                                   className="w-full h-full object-cover select-none pointer-events-none"
                                   loading="lazy"
                                 />
@@ -3089,6 +3145,7 @@ export default function AdminDashboardPage() {
                                 src={item.url}
                                 alt={`Scraped ${idx + 1}`}
                                 referrerPolicy="no-referrer"
+                                decoding="async"
                                 className="w-full h-full object-cover select-none pointer-events-none"
                                 loading="lazy"
                                 onLoad={(e) => {
@@ -3135,6 +3192,25 @@ export default function AdminDashboardPage() {
                       );
                     })}
                   </div>
+                  {remainingCount > 0 && (
+                    <div className="flex flex-col sm:flex-row items-center justify-between gap-2 pt-2 px-1 text-xs text-neutral-400">
+                      <span>
+                        Đang xem trước <strong className="text-white">{visibleItems.length}</strong> /{" "}
+                        <strong className="text-white">{displayedItems.length}</strong> mục (tất cả{" "}
+                        <strong className="text-blue-400">{selectedMediaUrls.length}</strong> mục đã chọn vẫn được lưu đầy đủ)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setScrapedRenderLimit((prev) => prev + 48)}
+                        className="w-full sm:w-auto min-h-[40px] sm:min-h-0 px-4 py-2 sm:py-1.5 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs font-semibold text-white transition active:scale-95"
+                      >
+                        Xem thêm {Math.min(48, remainingCount)} mục (còn {remainingCount})
+                      </button>
+                    </div>
+                  )}
+                      </>
+                    );
+                  })()}
 
                   {/* Form Thiết lập & Nút Lưu Media */}
                   <div className="pt-4 border-t border-neutral-800 space-y-4">
@@ -3268,7 +3344,7 @@ export default function AdminDashboardPage() {
 
         {/* TAB 3: TẢI FILE TRỰC TIẾP */}
         {activeTab === "upload" && (
-          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 shadow-sm">
+          <div className="bg-neutral-900/90 border border-white/[0.08] rounded-2xl p-4 sm:p-6 shadow-sm">
             <h2 className="text-lg font-bold mb-1 flex items-center gap-2">
               <Upload className="w-5 h-5 text-blue-400" />
               <span>Tải Video hoặc Ảnh lên máy chủ</span>
@@ -3451,9 +3527,9 @@ export default function AdminDashboardPage() {
             )}
 
             {/* Thanh lọc định dạng Media (Tất cả, Video, Album/Gallery, Ảnh đơn) */}
-            <div className="bg-neutral-900 border border-neutral-800 p-3 sm:p-4 rounded-2xl space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-1.5 p-1 bg-neutral-950 rounded-2xl border border-white/10 overflow-x-auto max-w-full">
+            <div className="bg-neutral-900/90 border border-white/[0.08] p-3 sm:p-4 rounded-2xl space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+                <div className="flex items-center gap-1.5 p-1 bg-neutral-950 rounded-2xl border border-white/10 overflow-x-auto no-scrollbar max-w-full w-full sm:w-auto">
                   <button
                     type="button"
                     onClick={() => {
@@ -3576,19 +3652,19 @@ export default function AdminDashboardPage() {
               </div>
 
               {/* Hàng tìm kiếm theo Tiêu đề, Tag & Thống kê */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-neutral-800/80">
-                <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
-                  <div className="relative flex-1 min-w-[200px] max-w-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 pt-2 border-t border-neutral-800/80">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 flex-1">
+                  <div className="relative">
                     <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" />
                     <input
                       type="text"
-                      placeholder="Lọc theo tiêu đề (title)..."
+                      placeholder="Lọc theo tiêu đề..."
                       value={searchTitle}
                       onChange={(e) => {
                         setSearchTitle(e.target.value);
                         setMediaPage(1);
                       }}
-                      className="w-full pl-9 pr-8 py-2 bg-neutral-800 border border-neutral-700 rounded-lg text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-blue-500 transition"
+                      className="w-full min-h-[42px] sm:min-h-0 pl-9 pr-9 py-2 bg-neutral-800/90 border border-neutral-700 rounded-xl sm:rounded-lg text-base sm:text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-blue-500 transition"
                     />
                     {searchTitle && (
                       <button
@@ -3598,24 +3674,24 @@ export default function AdminDashboardPage() {
                           setMediaPage(1);
                           loadMediaList(1, searchTag, listFormatFilter, mediaLimit, "");
                         }}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-white"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                       </button>
                     )}
                   </div>
 
-                  <div className="relative flex-1 min-w-[200px] max-w-xs">
+                  <div className="relative">
                     <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" />
                     <input
                       type="text"
-                      placeholder="Lọc 1 hoặc nhiều tag (vd: cosplay, funny...)"
+                      placeholder="Lọc theo tag (vd: cosplay, TikTok...)"
                       value={searchTag}
                       onChange={(e) => {
                         setSearchTag(e.target.value);
                         setMediaPage(1);
                       }}
-                      className="w-full pl-9 pr-8 py-2 bg-neutral-800 border border-neutral-700 rounded-lg text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-blue-500 transition"
+                      className="w-full min-h-[42px] sm:min-h-0 pl-9 pr-9 py-2 bg-neutral-800/90 border border-neutral-700 rounded-xl sm:rounded-lg text-base sm:text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-blue-500 transition"
                     />
                     {searchTag && (
                       <button
@@ -3625,9 +3701,9 @@ export default function AdminDashboardPage() {
                           setMediaPage(1);
                           loadMediaList(1, "", listFormatFilter, mediaLimit, searchTitle);
                         }}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-white"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                       </button>
                     )}
                   </div>
@@ -3692,81 +3768,127 @@ export default function AdminDashboardPage() {
             )}
 
             {/* Thanh công cụ Chọn & Thao tác hàng loạt */}
-            <div className="bg-neutral-900 border border-neutral-800 p-3 rounded-xl flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleSelectAllOnCurrentPage}
-                  className="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-white font-medium transition flex items-center gap-1.5 active:scale-95"
-                >
-                  {mediaList.length > 0 &&
-                  mediaList.every((item) => selectedMediaIds.includes(item.id)) ? (
-                    <>
-                      <CheckSquare className="w-3.5 h-3.5 text-blue-400" />
-                      <span>Bỏ chọn trang này</span>
-                    </>
-                  ) : (
-                    <>
-                      <Square className="w-3.5 h-3.5 text-neutral-400" />
-                      <span>Chọn tất cả trang này</span>
-                    </>
-                  )}
-                </button>
+            <div className="bg-neutral-900/90 border border-white/[0.08] p-2.5 sm:p-3 rounded-2xl space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={handleSelectAllOnCurrentPage}
+                    className="flex-1 sm:flex-none min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-white font-semibold sm:font-medium transition flex items-center justify-center gap-1.5 active:scale-95"
+                  >
+                    {mediaList.length > 0 &&
+                    mediaList.every((item) => selectedMediaIds.includes(item.id)) ? (
+                      <>
+                        <CheckSquare className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-blue-400" />
+                        <span>Bỏ chọn trang</span>
+                      </>
+                    ) : (
+                      <>
+                        <Square className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-neutral-400" />
+                        <span>Chọn trang này</span>
+                      </>
+                    )}
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={handleScanUnplayableVideos}
-                  disabled={isScanningUnplayable}
-                  className="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-neutral-200 font-medium transition flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
-                  title="Quét kiểm tra trạng thái TOÀN BỘ video trong cơ sở dữ liệu bằng 40 luồng song song"
-                >
-                  {isScanningUnplayable ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                  ) : (
-                    <Search className="w-3.5 h-3.5 text-amber-400" />
-                  )}
-                  <span>{isScanningUnplayable ? "Đang quét toàn bộ video..." : "Quét tất cả video lỗi"}</span>
-                </button>
+                  {/* Nút mở gọn nhóm công cụ dọn dẹp trên Mobile */}
+                  <button
+                    type="button"
+                    onClick={() => setShowMobileTools((prev) => !prev)}
+                    className={`sm:hidden flex-1 min-h-[40px] px-3 py-2 rounded-xl border text-xs font-semibold transition flex items-center justify-center gap-1.5 active:scale-95 ${
+                      showMobileTools
+                        ? "bg-blue-600/20 border-blue-500/40 text-blue-300"
+                        : "bg-neutral-800 border-neutral-700 text-neutral-200"
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                    <span>{showMobileTools ? "Ẩn công cụ" : "Công cụ lọc"}</span>
+                  </button>
+                </div>
 
-                <button
-                  type="button"
-                  onClick={handleScanGallerySmallImages}
-                  disabled={isScanningGalleries}
-                  className="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-neutral-200 font-medium transition flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
-                  title="Quét xem trước số lượng ảnh nhỏ (<400px) hoặc ảnh lỗi trong các Album mà không xóa dữ liệu"
+                {/* Nhóm công cụ bảo trì: luôn hiện trên Desktop, đóng/mở gọn trên Mobile */}
+                <div
+                  className={`${
+                    showMobileTools ? "grid grid-cols-2" : "hidden"
+                  } sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto`}
                 >
-                  {isScanningGalleries ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
-                  ) : (
-                    <Search className="w-3.5 h-3.5 text-blue-400" />
-                  )}
-                  <span>{isScanningGalleries ? "Đang quét Album..." : "Quét ảnh nhỏ Album"}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleScanUnplayableVideos}
+                    disabled={isScanningUnplayable}
+                    className="min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-neutral-200 font-medium transition flex items-center justify-center sm:justify-start gap-1.5 active:scale-95 disabled:opacity-50"
+                    title="Quét kiểm tra trạng thái TOÀN BỘ video trong cơ sở dữ liệu bằng 40 luồng song song"
+                  >
+                    {isScanningUnplayable ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    )}
+                    <span className="truncate">{isScanningUnplayable ? "Đang quét..." : "Quét video lỗi"}</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={handleCleanGallerySmallImages}
-                  disabled={isCleaningGalleries}
-                  className="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-neutral-200 font-medium transition flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
-                  title="Quét và tự động lọc bỏ các ảnh nhỏ (< 400px) hoặc ảnh lỗi bên trong các bài Album (Gallery) bằng 25 luồng song song"
-                >
-                  {isCleaningGalleries ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-pink-400" />
-                  ) : (
-                    <Layers className="w-3.5 h-3.5 text-pink-400" />
-                  )}
-                  <span>{isCleaningGalleries ? "Đang lọc Album..." : "Lọc ảnh nhỏ Album"}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleScanGallerySmallImages}
+                    disabled={isScanningGalleries}
+                    className="min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-neutral-200 font-medium transition flex items-center justify-center sm:justify-start gap-1.5 active:scale-95 disabled:opacity-50"
+                    title="Quét xem trước số lượng ảnh nhỏ (<400px) hoặc ảnh lỗi trong các Album mà không xóa dữ liệu"
+                  >
+                    {isScanningGalleries ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400 shrink-0" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                    )}
+                    <span className="truncate">{isScanningGalleries ? "Đang quét..." : "Quét Album"}</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => setShowReplaceDomainModal(true)}
-                  className="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-neutral-200 font-medium transition flex items-center gap-1.5 active:scale-95"
-                  title="Cập nhật hàng loạt domain cho tất cả bài viết có chung tên miền"
-                >
-                  <Globe className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Đổi domain hàng loạt</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleCleanGallerySmallImages}
+                    disabled={isCleaningGalleries}
+                    className="min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-neutral-200 font-medium transition flex items-center justify-center sm:justify-start gap-1.5 active:scale-95 disabled:opacity-50"
+                    title="Quét và tự động lọc bỏ các ảnh nhỏ (< 400px) hoặc ảnh lỗi bên trong các bài Album (Gallery) bằng 25 luồng song song"
+                  >
+                    {isCleaningGalleries ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-pink-400 shrink-0" />
+                    ) : (
+                      <Layers className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                    )}
+                    <span className="truncate">{isCleaningGalleries ? "Đang lọc..." : "Lọc ảnh nhỏ"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowReplaceDomainModal(true)}
+                    className="min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-neutral-200 font-medium transition flex items-center justify-center sm:justify-start gap-1.5 active:scale-95"
+                    title="Cập nhật hàng loạt domain cho tất cả bài viết có chung tên miền"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">Đổi domain</span>
+                  </button>
+
+                  {unplayableVideoIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedMediaIds((prev) => Array.from(new Set([...prev, ...unplayableVideoIds])));
+                      }}
+                      className="col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-red-950/60 hover:bg-red-900/60 border border-red-500/40 text-xs text-red-300 font-medium transition active:scale-95 flex items-center justify-center gap-1.5"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 text-red-400" />
+                      <span>Chọn {unplayableVideoIds.length} video lỗi</span>
+                    </button>
+                  )}
+
+                  {selectedMediaIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleDeselectAllListMedia}
+                      className="hidden sm:inline-flex px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-neutral-400 hover:text-white font-medium transition active:scale-95"
+                    >
+                      Bỏ chọn tất cả ({selectedMediaIds.length})
+                    </button>
+                  )}
+                </div>
 
                 {showReplaceDomainModal && (
                   <ReplaceDomainModal
@@ -3778,65 +3900,54 @@ export default function AdminDashboardPage() {
                   />
                 )}
 
-                {unplayableVideoIds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedMediaIds((prev) => Array.from(new Set([...prev, ...unplayableVideoIds])));
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/60 border border-red-500/40 text-xs text-red-300 font-medium transition active:scale-95 flex items-center gap-1.5"
-                  >
-                    <AlertCircle className="w-3.5 h-3.5 text-red-400" />
-                    <span>Chọn tất cả {unplayableVideoIds.length} video lỗi</span>
-                  </button>
-                )}
-
+                {/* Thanh hành động hàng loạt: nổi gọn phía trên bottom-bar trên Mobile, inline trên Desktop */}
                 {selectedMediaIds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleDeselectAllListMedia}
-                    className="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs text-neutral-400 hover:text-white font-medium transition active:scale-95"
-                  >
-                    Bỏ chọn tất cả ({selectedMediaIds.length})
-                  </button>
+                  <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-3 right-3 z-30 sm:static sm:ml-auto bg-neutral-900/95 sm:bg-transparent backdrop-blur-xl sm:backdrop-blur-none border border-blue-500/40 sm:border-0 rounded-2xl sm:rounded-none p-2.5 sm:p-0 shadow-2xl sm:shadow-none flex items-center justify-between sm:justify-end gap-2">
+                    <div className="flex items-center gap-1.5 pl-1 sm:pl-0">
+                      <span className="text-xs text-blue-400 font-bold">
+                        {selectedMediaIds.length} mục
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleDeselectAllListMedia}
+                        className="sm:hidden p-1.5 rounded-lg text-neutral-400 hover:text-white"
+                        aria-label="Bỏ chọn tất cả"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBulkTagInput("");
+                          setShowBulkTagModal(true);
+                        }}
+                        disabled={isBulkTagging}
+                        className="min-h-[42px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-95 text-xs text-white font-semibold transition flex items-center gap-1.5 shadow-md shadow-blue-600/20"
+                      >
+                        <Tag className="w-3.5 h-3.5" />
+                        <span>Gán tag</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleBulkDelete}
+                        disabled={isBulkDeleting}
+                        className="min-h-[42px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-red-600/90 hover:bg-red-500 active:scale-95 text-xs text-white font-semibold transition flex items-center gap-1.5 shadow-md shadow-red-600/20"
+                      >
+                        {isBulkDeleting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>Xoá ({selectedMediaIds.length})</span>
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
-
-              {/* Các nút hành động khi đã chọn media */}
-              {selectedMediaIds.length > 0 && (
-                <div className="flex items-center gap-2 ml-auto">
-                  <span className="text-xs text-blue-400 font-semibold px-2">
-                    Đã chọn {selectedMediaIds.length} mục
-                  </span>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBulkTagInput("");
-                      setShowBulkTagModal(true);
-                    }}
-                    disabled={isBulkTagging}
-                    className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-95 text-xs text-white font-semibold transition flex items-center gap-1.5 shadow-md shadow-blue-600/20"
-                  >
-                    <Tag className="w-3.5 h-3.5" />
-                    <span>Gán nhãn hàng loạt</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleBulkDelete}
-                    disabled={isBulkDeleting}
-                    className="px-3.5 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-500 active:scale-95 text-xs text-white font-semibold transition flex items-center gap-1.5 shadow-md shadow-red-600/20"
-                  >
-                    {isBulkDeleting ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="w-3.5 h-3.5" />
-                    )}
-                    <span>Xoá ({selectedMediaIds.length})</span>
-                  </button>
-                </div>
-              )}
             </div>
 
             {/* Danh sách Media Grid */}
@@ -3864,7 +3975,7 @@ export default function AdminDashboardPage() {
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4">
                 {mediaList
                   .filter((item) => {
                     if (listFormatFilter === "ERROR_VIDEO") {
@@ -3892,7 +4003,7 @@ export default function AdminDashboardPage() {
                       }`}
                     >
                       {/* Media Preview Box */}
-                      <div className="relative aspect-[9/16] max-h-64 bg-black flex items-center justify-center overflow-hidden">
+                      <div className="relative aspect-[3/4] sm:aspect-[9/16] max-h-60 sm:max-h-64 bg-black flex items-center justify-center overflow-hidden">
                         {/* Checkbox chọn mục */}
                         <div
                           onClick={(e) => {
@@ -3971,13 +4082,13 @@ export default function AdminDashboardPage() {
                             </span>
                           )}
 
-                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-neutral-800/90 text-neutral-300 backdrop-blur-md">
+                          <span className="hidden sm:inline px-2 py-0.5 rounded text-[10px] font-semibold bg-neutral-800/90 text-neutral-300 backdrop-blur-md">
                             {item.sourceType}
                           </span>
                         </div>
 
                         {/* Storage Badge */}
-                        <div className="absolute top-2 right-2 z-10">
+                        <div className="hidden sm:block absolute top-2 right-2 z-10">
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-bold backdrop-blur-md ${
                               item.storageMode === "LOCAL_STORAGE"
@@ -4220,10 +4331,10 @@ export default function AdminDashboardPage() {
               </div>
             )}
 
-            {/* Modal Gán nhãn hàng loạt (Bulk Tag Modal) */}
+            {/* Modal Gán nhãn hàng loạt (Bottom sheet trên Mobile, Dialog trên Desktop) */}
             {showBulkTagModal && (
-              <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-                <div className="bg-neutral-900 border border-neutral-700 rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150">
+              <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+                <div className="bg-neutral-900 border-t sm:border border-neutral-700 rounded-t-3xl sm:rounded-2xl max-w-lg w-full max-h-[88dvh] overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150">
                   <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
                     <div className="flex items-center gap-2">
                       <div className="p-2 rounded-lg bg-blue-600/20 text-blue-400 border border-blue-500/30">
@@ -4349,6 +4460,44 @@ export default function AdminDashboardPage() {
           </div>
         )}
       </main>
+
+      {/* Mobile Bottom Navigation Bar (Chuẩn thao tác ngón cái >= 48px) */}
+      <nav
+        aria-label="Điều hướng quản trị"
+        className="sm:hidden shrink-0 border-t border-white/10 bg-neutral-950/95 backdrop-blur-xl px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1 z-30"
+      >
+        {[
+          { id: "link" as const, label: "Link", icon: LinkIcon },
+          { id: "web_images" as const, label: "Cào Web", icon: Layers },
+          { id: "upload" as const, label: "Tải lên", icon: Upload },
+          { id: "list" as const, label: "Thư viện", icon: List, badge: mediaTotal },
+          { id: "users" as const, label: "Quyền", icon: Users },
+        ].map(({ id, label, icon: Icon, badge }) => {
+          const isActive = activeTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={`relative min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                isActive
+                  ? "bg-white/[0.1] text-white font-semibold"
+                  : "text-neutral-400 hover:text-neutral-200"
+              }`}
+            >
+              <div className="relative">
+                <Icon className={`w-5 h-5 ${isActive ? "text-blue-400" : ""}`} />
+                {typeof badge === "number" && badge > 0 && (
+                  <span className="absolute -top-1.5 -right-3 px-1 min-w-[16px] h-[16px] rounded-full bg-blue-600 text-[9px] font-bold text-white flex items-center justify-center leading-none">
+                    {badge > 999 ? "999+" : badge}
+                  </span>
+                )}
+              </div>
+              <span className="text-[10px] leading-tight tracking-tight">{label}</span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 }
