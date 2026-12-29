@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, X, Plus, Loader2, CheckCircle2, AlertCircle, Tag as TagIcon } from "lucide-react";
+import { Download, X, Plus, Loader2, CheckCircle2, AlertCircle, Tag as TagIcon, GripVertical } from "lucide-react";
 import { groupTagsAlphabetically } from "@/lib/mediaUtils";
 
 interface TagOption {
@@ -23,6 +23,20 @@ export default function ExtensionModal({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+
+  const reorderQuickTags = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
+    setQuickTags((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      if (moved === undefined) return prev;
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+    setFeedback(null);
+  };
 
   useEffect(() => {
     fetch("/api/admin/extension/config", { credentials: "include" })
@@ -43,8 +57,8 @@ export default function ExtensionModal({
       if (exists) {
         return prev.filter((t) => t.toLowerCase() !== tagName.toLowerCase());
       }
-      if (prev.length >= 10) {
-        setFeedback({ type: "error", text: "Tối đa 10 tag hiển thị nhanh trên vòng tròn Extension." });
+      if (prev.length >= 23) {
+        setFeedback({ type: "error", text: "Tối đa 23 tag hiển thị nhanh (8 vòng trong + 15 vòng ngoài)." });
         return prev;
       }
       return [...prev, tagName];
@@ -62,7 +76,7 @@ export default function ExtensionModal({
     setQuickTags((prev) => {
       const merged = [...prev];
       for (const t of added) {
-        if (merged.length >= 10) break;
+        if (merged.length >= 23) break;
         if (!merged.some((x) => x.toLowerCase() === t.toLowerCase())) {
           merged.push(t);
         }
@@ -90,8 +104,8 @@ export default function ExtensionModal({
         type: "success",
         text:
           data.quickTags.length > 0
-            ? `Đã lưu ${data.quickTags.length} tag nhanh cho Extension. Bấm "Làm mới Tag" trên Extension để đồng bộ ngay.`
-            : "Đã chuyển về chế độ tự động lấy top 8 tag nhiều video nhất.",
+            ? `Đã lưu ${data.quickTags.length} tag nhanh cho Extension (vòng trong 1–8, vòng ngoài 9–23). Bấm "Làm mới Tag" trên Extension để đồng bộ ngay.`
+            : "Đã chuyển về chế độ tự động lấy top 23 tag nhiều video nhất (2 vòng).",
       });
     } catch (err: any) {
       setFeedback({ type: "error", text: err.message });
@@ -115,7 +129,7 @@ export default function ExtensionModal({
               <Download className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-white">TikTokMedia Extension (v2.1)</h3>
+              <h3 className="text-base font-bold text-white">TikTokMedia Extension (v2.4)</h3>
               <p className="text-xs text-neutral-400">Cấu hình tag nhanh &amp; tải bộ cài Extension</p>
             </div>
           </div>
@@ -134,7 +148,7 @@ export default function ExtensionModal({
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
                 <TagIcon className="w-3.5 h-3.5 text-blue-400" />
-                <span>Tag hiển thị trên vòng Quick Add ({quickTags.length}/10)</span>
+                <span>Tag hiển thị trên 2 vòng Quick Add ({quickTags.length}/23)</span>
               </h4>
               {quickTags.length > 0 && (
                 <button
@@ -151,7 +165,7 @@ export default function ExtensionModal({
             </div>
 
             <p className="text-[11px] text-neutral-400">
-              Để trống nếu muốn Extension tự động lấy top 8 tag có nhiều video nhất. Hoặc chọn tối đa 10 tag cố định bên dưới:
+              Để trống nếu muốn Extension tự động lấy top 23 tag nhiều video nhất. Hoặc chọn tối đa 23 tag cố định (tag 1–8 nằm vòng trong, tag 9–23 nằm vòng ngoài):
             </p>
 
             {feedback && (
@@ -171,33 +185,94 @@ export default function ExtensionModal({
               </div>
             )}
 
-            {/* Các tag đã chọn */}
-            <div className="flex flex-wrap gap-1.5 min-h-[30px]">
-              {loading ? (
-                <span className="text-xs text-neutral-500 inline-flex items-center gap-1.5">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Đang tải cấu hình...
-                </span>
-              ) : quickTags.length === 0 ? (
-                <span className="text-xs text-neutral-500 italic">
-                  Đang dùng chế độ tự động (top 8 tag nhiều video nhất)
-                </span>
-              ) : (
-                quickTags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="px-2.5 py-1 rounded-full bg-white text-black text-xs font-semibold inline-flex items-center gap-1"
-                  >
-                    <span>#{tag}</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleTag(tag)}
-                      className="hover:bg-black/15 rounded-full p-0.5 transition"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
+            {/* Các tag đã chọn (kéo thả để sắp xếp STT từ đỉnh 12h theo chiều kim đồng hồ) */}
+            <div className="space-y-2">
+              {quickTags.length > 0 && (
+                <div className="text-[10px] text-neutral-400 flex items-center justify-between gap-2">
+                  <span>Kéo thả để sắp xếp STT (từ đỉnh 12h xoay theo chiều kim đồng hồ):</span>
+                  <span className="shrink-0">
+                    <span className="text-white font-semibold">1–8</span> trong ·{" "}
+                    <span className="text-sky-300 font-semibold">9–23</span> ngoài
                   </span>
-                ))
+                </div>
               )}
+              <div className="flex flex-wrap gap-1.5 min-h-[30px]">
+                {loading ? (
+                  <span className="text-xs text-neutral-500 inline-flex items-center gap-1.5">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Đang tải cấu hình...
+                  </span>
+                ) : quickTags.length === 0 ? (
+                  <span className="text-xs text-neutral-500 italic">
+                    Đang dùng chế độ tự động (top 23 tag nhiều video nhất · 2 vòng)
+                  </span>
+                ) : (
+                  quickTags.map((tag, idx) => {
+                    const isOuter = idx >= 8;
+                    const isDragging = dragIdx === idx;
+                    const isOver = dragOverIdx === idx && dragIdx !== null && dragIdx !== idx;
+                    return (
+                      <span
+                        key={tag}
+                        draggable
+                        onDragStart={(e) => {
+                          setDragIdx(idx);
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", String(idx));
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                          if (dragOverIdx !== idx) setDragOverIdx(idx);
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverIdx === idx) setDragOverIdx(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const from = dragIdx ?? Number(e.dataTransfer.getData("text/plain"));
+                          if (!isNaN(from)) reorderQuickTags(from, idx);
+                          setDragIdx(null);
+                          setDragOverIdx(null);
+                        }}
+                        onDragEnd={() => {
+                          setDragIdx(null);
+                          setDragOverIdx(null);
+                        }}
+                        title={`STT #${idx + 1} (${isOuter ? "Vòng ngoài" : "Vòng trong"}) — Kéo thả để đổi vị trí`}
+                        className={`px-2 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-grab active:cursor-grabbing select-none transition ${
+                          isOuter
+                            ? "bg-sky-500/20 text-sky-100 border border-sky-400/40"
+                            : "bg-white text-black border border-white"
+                        } ${isDragging ? "opacity-40 scale-95" : ""} ${
+                          isOver ? "ring-2 ring-blue-400 ring-offset-1 ring-offset-neutral-900" : ""
+                        }`}
+                      >
+                        <GripVertical className="w-3 h-3 opacity-50 shrink-0" />
+                        <span
+                          className={`min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-bold inline-flex items-center justify-center ${
+                            isOuter ? "bg-sky-400/30 text-sky-200" : "bg-black/15 text-black"
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                        <span>#{tag}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleTag(tag);
+                          }}
+                          className={`rounded-full p-0.5 transition ${
+                            isOuter ? "hover:bg-white/15" : "hover:bg-black/15"
+                          }`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    );
+                  })
+                )}
+              </div>
             </div>
 
             {/* Thêm tag tùy chỉnh */}

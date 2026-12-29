@@ -57,7 +57,7 @@ export async function PUT(request: Request) {
           .map((t: unknown) => String(t).trim().replace(/^#/, ""))
           .filter(Boolean)
       )
-    ).slice(0, 12) as string[];
+    ).slice(0, 23) as string[];
 
     const updated = await prisma.adminUser.update({
       where: { id: admin.userId },

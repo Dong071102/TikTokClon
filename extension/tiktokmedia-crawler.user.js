@@ -230,9 +230,9 @@
 
   function getRadialTags() {
     if (Array.isArray(config.quickTags) && config.quickTags.length > 0) {
-      return config.quickTags.slice(0, 10).map((name) => ({ name }));
+      return config.quickTags.slice(0, 23).map((name) => ({ name }));
     }
-    return getTopVideoTags(8);
+    return getTopVideoTags(23);
   }
 
   // CSS tối ưu cho iPhone / iPad Safari (-webkit-touch-callout: none)
@@ -293,6 +293,12 @@
       font-size: 12px; font-weight: 700; white-space: nowrap; background: rgba(15,15,18,0.96);
       color: #f5f5f5; border: 1px solid rgba(255,255,255,0.22); box-shadow: 0 6px 20px rgba(0,0,0,0.55);
       transition: transform 0.1s, background 0.1s, color 0.1s;
+    }
+    .tkc-radial-pill.outer {
+      padding: 6px 11px;
+      font-size: 11px;
+      background: rgba(24, 24, 30, 0.94);
+      border-color: rgba(147, 197, 253, 0.32);
     }
     .tkc-radial-pill.active { background: #fff; color: #000; border-color: #fff; transform: translate(-50%,-50%) scale(1.22); }
     .tkc-popover {
@@ -455,7 +461,7 @@
   radialOverlay.appendChild(radialCenter);
   document.body.appendChild(radialOverlay);
 
-  const RADIUS = 90;
+  const INNER_COUNT = 8;
   let radialPills = [];
   let holdState = null;
 
@@ -463,26 +469,44 @@
     const tags = getRadialTags();
     if (tags.length === 0) return false;
 
-    const cx = Math.max(RADIUS + 60, Math.min(window.innerWidth - RADIUS - 60, clientX));
-    const cy = Math.max(RADIUS + 40, Math.min(window.innerHeight - RADIUS - 40, clientY));
+    const innerTags = tags.slice(0, INNER_COUNT);
+    const outerTags = tags.slice(INNER_COUNT, 23);
+    const hasOuter = outerTags.length > 0;
+    const isNarrow = window.innerWidth < 460;
+    const innerR = isNarrow ? 78 : 88;
+    const outerR = isNarrow ? 154 : 176;
+    const maxR = hasOuter ? outerR : innerR;
+
+    const padX = Math.min(maxR + 48, Math.floor(window.innerWidth / 2) - 8);
+    const padY = Math.min(maxR + 36, Math.floor(window.innerHeight / 2) - 8);
+    const cx = Math.max(padX, Math.min(window.innerWidth - padX, clientX));
+    const cy = Math.max(padY, Math.min(window.innerHeight - padY, clientY));
     radialCenter.style.left = `${cx}px`;
     radialCenter.style.top = `${cy}px`;
     radialCenter.innerHTML = `<div class="tkc-radial-dot"></div>`;
     radialPills = [];
 
-    const n = tags.length;
-    tags.forEach((t, idx) => {
-      const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / n;
-      const x = Math.round(RADIUS * Math.cos(angle));
-      const y = Math.round(RADIUS * Math.sin(angle));
-      const pill = document.createElement("div");
-      pill.className = "tkc-radial-pill";
-      pill.style.left = `${x}px`;
-      pill.style.top = `${y}px`;
-      pill.textContent = `#${t.name}`;
-      radialCenter.appendChild(pill);
-      radialPills.push({ pill, x, y, tag: t.name });
-    });
+    const placeRing = (ringTags, radius, isOuter) => {
+      const n = ringTags.length;
+      // Bắt đầu đúng từ đỉnh 12 giờ (-90°) và xoay theo chiều kim đồng hồ
+      ringTags.forEach((t, idx) => {
+        const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / n;
+        const x = Math.round(radius * Math.cos(angle));
+        const y = Math.round(radius * Math.sin(angle));
+        const pill = document.createElement("div");
+        pill.className = isOuter ? "tkc-radial-pill outer" : "tkc-radial-pill";
+        pill.style.left = `${x}px`;
+        pill.style.top = `${y}px`;
+        pill.textContent = `#${t.name}`;
+        radialCenter.appendChild(pill);
+        radialPills.push({ pill, x, y, tag: t.name });
+      });
+    };
+
+    placeRing(innerTags, innerR, false);
+    if (hasOuter) {
+      placeRing(outerTags, outerR, true);
+    }
 
     holdState.centerX = cx;
     holdState.centerY = cy;
