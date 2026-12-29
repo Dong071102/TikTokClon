@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from "react";
 import useEmblaCarousel from "embla-carousel-react";
-import { ChevronLeft, ChevronRight, Heart, Layers, LayoutGrid, X, ImageIcon, ImageOff, ExternalLink } from "lucide-react";
+import { ChevronLeft, ChevronRight, Heart, Layers, LayoutGrid, X, ImageIcon, ImageOff, ExternalLink, Trash2 } from "lucide-react";
 
 interface GalleryViewerProps {
   images: string[];
@@ -11,6 +11,7 @@ interface GalleryViewerProps {
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
   sourceUrl?: string | null;
+  onDelete?: () => void;
 }
 
 interface GalleryGridItemProps {
@@ -245,6 +246,7 @@ export default function GalleryViewer({
   isFavorite = false,
   onToggleFavorite,
   sourceUrl,
+  onDelete,
 }: GalleryViewerProps) {
   const [emblaRef, emblaApi] = useEmblaCarousel({
     axis: "x",
@@ -378,8 +380,8 @@ export default function GalleryViewer({
         </div>
       )}
 
-      {/* Nút Yêu thích & Link gốc phía bên phải */}
-      {(onToggleFavorite || (sourceUrl && /^https?:\/\//i.test(sourceUrl))) && (
+      {/* Nút Yêu thích, Link gốc & Xóa phía bên phải */}
+      {(onToggleFavorite || onDelete || (sourceUrl && /^https?:\/\//i.test(sourceUrl))) && (
         <div className="absolute right-2.5 sm:right-3.5 bottom-16 sm:bottom-20 flex flex-col gap-2.5 sm:gap-3 z-30 opacity-75 hover:opacity-100 active:opacity-100 focus-within:opacity-100 transition-all duration-300">
           {onToggleFavorite && (
             <button
@@ -409,6 +411,20 @@ export default function GalleryViewer({
             >
               <ExternalLink className="w-6 h-6 sm:w-7 sm:h-7" />
             </a>
+          )}
+          {onDelete && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete();
+              }}
+              aria-label="Xóa Album"
+              title="Xóa Album này"
+              className="p-2.5 sm:p-3 rounded-full bg-black/50 text-rose-400 backdrop-blur-md hover:bg-rose-600/80 hover:text-white active:scale-90 transition border border-rose-500/30 shadow-lg flex items-center justify-center"
+            >
+              <Trash2 className="w-6 h-6 sm:w-7 sm:h-7" />
+            </button>
           )}
         </div>
       )}

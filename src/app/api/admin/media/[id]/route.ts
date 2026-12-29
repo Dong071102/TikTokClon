@@ -14,6 +14,7 @@ export async function DELETE(
 
   try {
     const { id } = await params;
+    const removeGalleryUrl = new URL(request.url).searchParams.get("removeGalleryUrl")?.trim();
 
     const item = await prisma.mediaItem.findUnique({
       where: { id },
@@ -21,6 +22,27 @@ export async function DELETE(
 
     if (!item) {
       return NextResponse.json({ error: "Không tìm thấy media" }, { status: 404 });
+    }
+
+    // Nếu chỉ yêu cầu xóa 1 ảnh lẻ khỏi Album (giữ lại các ảnh khác trong Album)
+    if (removeGalleryUrl && Array.isArray(item.galleryUrls) && item.galleryUrls.length > 1) {
+      const remaining = item.galleryUrls.filter((u) => u !== removeGalleryUrl);
+      if (remaining.length > 0) {
+        await prisma.mediaItem.update({
+          where: { id },
+          data: {
+            galleryUrls: remaining.length > 1 ? remaining : [],
+            mediaUrl: remaining[0],
+            thumbnailUrl: item.thumbnailUrl === removeGalleryUrl ? remaining[0] : item.thumbnailUrl,
+          },
+        });
+        return NextResponse.json({
+          success: true,
+          removedFromGallery: true,
+          remainingCount: remaining.length,
+          message: "Đã xóa ảnh khỏi Album",
+        });
+      }
     }
 
     // Xoá file local nếu có

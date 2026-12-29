@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { TransformWrapper, TransformComponent, ReactZoomPanPinchRef } from "react-zoom-pan-pinch";
-import { Maximize2, Minimize2, ZoomIn, RotateCcw, Heart, ExternalLink } from "lucide-react";
+import { Maximize2, Minimize2, ZoomIn, RotateCcw, Heart, ExternalLink, Trash2 } from "lucide-react";
 
 interface ImageViewerProps {
   src: string;
@@ -11,6 +11,7 @@ interface ImageViewerProps {
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
   sourceUrl?: string | null;
+  onDelete?: () => void;
 }
 
 export default function ImageViewer({
@@ -20,6 +21,7 @@ export default function ImageViewer({
   isFavorite = false,
   onToggleFavorite,
   sourceUrl,
+  onDelete,
 }: ImageViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const transformRef = useRef<ReactZoomPanPinchRef | null>(null);
@@ -169,6 +171,22 @@ export default function ImageViewer({
                 >
                   <ExternalLink className="w-6 h-6 sm:w-7 sm:h-7" />
                 </a>
+              )}
+
+              {/* Nút xóa ảnh (chỉ Admin, có xác nhận) */}
+              {onDelete && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDelete();
+                  }}
+                  aria-label="Xóa hình ảnh"
+                  title="Xóa hình ảnh này"
+                  className="p-2.5 sm:p-3 rounded-full bg-black/50 text-rose-400 backdrop-blur-md hover:bg-rose-600/80 hover:text-white active:scale-90 transition border border-rose-500/30 shadow-lg flex items-center justify-center"
+                >
+                  <Trash2 className="w-6 h-6 sm:w-7 sm:h-7" />
+                </button>
               )}
             </div>
           </>

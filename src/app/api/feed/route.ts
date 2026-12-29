@@ -357,11 +357,14 @@ export async function GET(request: Request) {
         else images.push(candidate);
       }
 
-      // Cân bằng tỷ lệ Video / Ảnh-Album khi cả 2 loại đều có mặt (~65% Video, ~35% Ảnh/Album)
+      // Cân bằng tỷ lệ Video / Ảnh-Album khi cả 2 loại đều có mặt:
+      // - Khi bật mixGallery (bung ảnh từ Album), chỉ lấy ~20% item ảnh (~2/12) để tránh bung ra quá nhiều ảnh lấn át video
+      // - Khi tắt mixGallery, giữ tỷ lệ ~75% Video / ~25% Ảnh-Album (~3/12)
       let videoQuota = 0;
       let imageQuota = 0;
       if (videos.length > 0 && images.length > 0) {
-        imageQuota = Math.min(images.length, Math.max(1, Math.round(limit * 0.35)));
+        const imageRatio = mixGalleryParam ? 0.18 : 0.25;
+        imageQuota = Math.min(images.length, Math.max(1, Math.round(limit * imageRatio)));
         videoQuota = Math.min(videos.length, limit - imageQuota);
         // Nếu video ít hơn quota, bù thêm từ ảnh
         if (videoQuota + imageQuota < limit) {

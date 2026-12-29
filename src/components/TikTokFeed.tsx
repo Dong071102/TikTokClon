@@ -109,15 +109,36 @@ function fisherYatesShuffle<T>(arr: T[]): T[] {
     return sort === "random" ? fisherYatesShuffle(galleryPhotos) : galleryPhotos;
   }
 
-  // Nếu bật random: xáo trộn đều ảnh gallery rồi xen kẽ nhịp nhàng với video/ảnh đơn (tránh dồn cục nhiều ảnh liên tiếp)
-  const orderedGallery = sort === "random" ? fisherYatesShuffle(galleryPhotos) : galleryPhotos;
+  // Nếu bật random: khi feed có video, giới hạn số ảnh bung ra từ Album để giữ nhịp ~2-3 Video xen kẽ 1 Ảnh
+  // (bấm "Xem cả album" vẫn mở đủ 100% ảnh gốc của Album)
+  const videoCount = result.filter((r) => r.type === "VIDEO").length;
+  const orderedGallery =
+    sort === "random"
+      ? videoCount > 0
+        ? fisherYatesShuffle(galleryPhotos).slice(0, Math.max(2, Math.round(videoCount * 0.4)))
+        : fisherYatesShuffle(galleryPhotos)
+      : galleryPhotos;
+
   const mixed: MediaItem[] = [];
   let gPtr = 0;
-  // Khi có video/ảnh đơn, giữ tỷ lệ xen kẽ tối đa 1-2 ảnh gallery sau mỗi bài để trải nghiệm cuộn hài hoà
-  const ratio =
-    sort === "random"
-      ? Math.max(1, Math.min(2, Math.ceil(orderedGallery.length / result.length)))
-      : Math.max(1, Math.floor(orderedGallery.length / result.length));
+
+  if (sort === "random" && videoCount > 0) {
+    // Rải đều ảnh gallery giữa các video/ảnh đơn (2-3 video mới xen 1 ảnh)
+    const step = Math.max(1, result.length / Math.max(1, orderedGallery.length));
+    const offset = Math.random() * step;
+    for (let i = 0; i < result.length; i++) {
+      mixed.push(result[i]);
+      if (gPtr < orderedGallery.length && i + 1 >= Math.floor(gPtr * step + offset) + 1) {
+        mixed.push(orderedGallery[gPtr++]);
+      }
+    }
+    while (gPtr < orderedGallery.length) {
+      mixed.push(orderedGallery[gPtr++]);
+    }
+    return mixed;
+  }
+
+  const ratio = Math.max(1, Math.floor(orderedGallery.length / result.length));
 
   for (let i = 0; i < result.length; i++) {
     mixed.push(result[i]);
@@ -202,6 +223,9 @@ export default function TikTokFeed({
   const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<{
     id: string;
     title?: string | null;
+    label: string;
+    removeGalleryUrl?: string;
+    slideId?: string;
   } | null>(null);
   const [isDeletingItem, setIsDeletingItem] = useState(false);
 
@@ -209,24 +233,47 @@ export default function TikTokFeed({
     if (!confirmDeleteTarget || isDeletingItem) return;
     setIsDeletingItem(true);
     try {
-      const res = await fetch(`/api/admin/media/${confirmDeleteTarget.id}`, {
+      const qs = confirmDeleteTarget.removeGalleryUrl
+        ? `?removeGalleryUrl=${encodeURIComponent(confirmDeleteTarget.removeGalleryUrl)}`
+        : "";
+      const res = await fetch(`/api/admin/media/${confirmDeleteTarget.id}${qs}`, {
         method: "DELETE",
         credentials: "include",
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || "Không thể xóa video");
+        throw new Error(errData.error || "Không thể xóa mục này");
       }
       const deletedId = confirmDeleteTarget.id;
-      setItems((prev) =>
-        prev.filter((it) => it.id !== deletedId && it.originalId !== deletedId)
-      );
-      setBasePool((prev) =>
-        prev.filter((it) => it.id !== deletedId && it.originalId !== deletedId)
-      );
+      if (confirmDeleteTarget.removeGalleryUrl) {
+        const removedUrl = confirmDeleteTarget.removeGalleryUrl;
+        setItems((prev) =>
+          prev
+            .filter((it) => it.id !== confirmDeleteTarget.slideId && it.mediaUrl !== removedUrl)
+            .map((it) =>
+              it.originalId === deletedId && it.galleryUrls
+                ? { ...it, galleryUrls: it.galleryUrls.filter((u) => u !== removedUrl) }
+                : it
+            )
+        );
+        setBasePool((prev) =>
+          prev.map((it) =>
+            it.id === deletedId && it.galleryUrls
+              ? { ...it, galleryUrls: it.galleryUrls.filter((u) => u !== removedUrl) }
+              : it
+          )
+        );
+      } else {
+        setItems((prev) =>
+          prev.filter((it) => it.id !== deletedId && it.originalId !== deletedId)
+        );
+        setBasePool((prev) =>
+          prev.filter((it) => it.id !== deletedId && it.originalId !== deletedId)
+        );
+      }
       setConfirmDeleteTarget(null);
     } catch (err: any) {
-      alert(err?.message || "Lỗi khi xóa video");
+      alert(err?.message || "Lỗi khi xóa");
     } finally {
       setIsDeletingItem(false);
     }
@@ -905,6 +952,7 @@ export default function TikTokFeed({
                             setConfirmDeleteTarget({
                               id: item.originalId || item.id,
                               title: item.title,
+                              label: "video",
                             })
                         : undefined
                     }
@@ -917,6 +965,16 @@ export default function TikTokFeed({
                     isFavorite={favorites.includes(item.originalId || item.id)}
                     onToggleFavorite={() => toggleFavorite(item.id, item.originalId)}
                     sourceUrl={item.sourceUrl}
+                    onDelete={
+                      currentUser.role === "ADMIN"
+                        ? () =>
+                            setConfirmDeleteTarget({
+                              id: item.originalId || item.id,
+                              title: item.title,
+                              label: `Album (${item.galleryUrls?.length || 0} ảnh)`,
+                            })
+                        : undefined
+                    }
                   />
                 ) : (
                   <ImageViewer
@@ -926,6 +984,18 @@ export default function TikTokFeed({
                     isFavorite={favorites.includes(item.originalId || item.id)}
                     onToggleFavorite={() => toggleFavorite(item.id, item.originalId)}
                     sourceUrl={item.sourceUrl}
+                    onDelete={
+                      currentUser.role === "ADMIN"
+                        ? () =>
+                            setConfirmDeleteTarget({
+                              id: item.originalId || item.id,
+                              title: item.title,
+                              label: item.isFromGallery ? "ảnh này khỏi Album" : "hình ảnh",
+                              removeGalleryUrl: item.isFromGallery ? item.mediaUrl : undefined,
+                              slideId: item.id,
+                            })
+                        : undefined
+                    }
                   />
                 )
               ) : (
@@ -1702,9 +1772,11 @@ export default function TikTokFeed({
                 <Trash2 className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <h3 className="text-base font-bold text-white">Xác nhận xóa video?</h3>
+                <h3 className="text-base font-bold text-white">Xác nhận xóa {confirmDeleteTarget.label}?</h3>
                 <p className="text-xs text-neutral-400 mt-1 leading-relaxed">
-                  Video này sẽ bị xóa vĩnh viễn khỏi cơ sở dữ liệu và không thể khôi phục.
+                  {confirmDeleteTarget.removeGalleryUrl
+                    ? "Ảnh này sẽ bị gỡ khỏi Album (các ảnh khác trong Album vẫn được giữ nguyên)."
+                    : "Mục này sẽ bị xóa vĩnh viễn khỏi cơ sở dữ liệu và không thể khôi phục."}
                 </p>
                 {confirmDeleteTarget.title && (
                   <p className="text-xs text-neutral-300 mt-2 line-clamp-2 bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5">
