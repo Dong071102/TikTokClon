@@ -453,6 +453,39 @@ export default function AdminDashboardPage() {
   const [maxDeepPerUrl, setMaxDeepPerUrl] = useState(20);
   const [crawlDelayMs, setCrawlDelayMs] = useState(1000); // Khoảng nghỉ giữa các đợt cào (ms) chống chặn
   const [crawlConcurrency, setCrawlConcurrency] = useState(2); // Số luồng cào đồng thời
+  const [minImagePx, setMinImagePx] = useState<number>(400); // Tự động bỏ ảnh có chiều dài hoặc rộng nhỏ hơn ngưỡng này
+  const [minVideoPx, setMinVideoPx] = useState<number>(0); // Tự động bỏ video có cạnh ngắn nhỏ hơn ngưỡng này (0 = không lọc)
+  const minImagePxRef = useRef<number>(400);
+  const minVideoPxRef = useRef<number>(0);
+
+  useEffect(() => {
+    try {
+      const savedImg = Number(localStorage.getItem("tkc_min_image_px"));
+      if (!isNaN(savedImg) && savedImg >= 0 && localStorage.getItem("tkc_min_image_px") !== null) {
+        setMinImagePx(savedImg);
+        minImagePxRef.current = savedImg;
+      }
+      const savedVid = Number(localStorage.getItem("tkc_min_video_px"));
+      if (!isNaN(savedVid) && savedVid >= 0) {
+        setMinVideoPx(savedVid);
+        minVideoPxRef.current = savedVid;
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    minImagePxRef.current = minImagePx;
+    try {
+      localStorage.setItem("tkc_min_image_px", String(minImagePx));
+    } catch {}
+  }, [minImagePx]);
+
+  useEffect(() => {
+    minVideoPxRef.current = minVideoPx;
+    try {
+      localStorage.setItem("tkc_min_video_px", String(minVideoPx));
+    } catch {}
+  }, [minVideoPx]);
   const [scrapeProgress, setScrapeProgress] = useState<{
     stage?: "init" | "discovering" | "scraping" | "completed";
     current: number;
@@ -494,7 +527,7 @@ export default function AdminDashboardPage() {
   const [selectedMediaUrls, setSelectedMediaUrls] = useState<string[]>([]);
   const [scrapedRenderLimit, setScrapedRenderLimit] = useState(48);
   const pendingMetaRef = useRef<
-    Record<string, { duration?: number; width?: number; height?: number; playable?: boolean; error?: boolean }>
+    Record<string, { duration?: number; width?: number; height?: number; playable?: boolean; error?: boolean; isImage?: boolean }>
   >({});
   const metaFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [mediaTypeFilter, setMediaTypeFilter] = useState<"ALL" | "IMAGE" | "VIDEO" | "ERROR_VIDEO" | "SMALL_IMAGE">("ALL");
@@ -566,7 +599,7 @@ export default function AdminDashboardPage() {
   const [isBulkTagging, setIsBulkTagging] = useState(false);
   const [showBulkTagModal, setShowBulkTagModal] = useState(false);
   const [bulkTagInput, setBulkTagInput] = useState("");
-  const [bulkTagMode, setBulkTagMode] = useState<"ADD" | "REPLACE">("ADD");
+  const [bulkTagMode, setBulkTagMode] = useState<"ADD" | "REPLACE" | "REMOVE">("ADD");
   const [bulkActionMsg, setBulkActionMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const [editingTagsId, setEditingTagsId] = useState<string | null>(null);
@@ -856,6 +889,7 @@ export default function AdminDashboardPage() {
           maxDeepPerUrl,
           delayMs: crawlDelayMs,
           concurrency: crawlConcurrency,
+          minImagePx,
           ...(prefetchedHtml ? { prefetchedHtml } : {}),
         }),
       });
@@ -1002,7 +1036,10 @@ export default function AdminDashboardPage() {
   };
 
   const updateMediaMeta = useCallback(
-    (url: string, meta: { duration?: number; width?: number; height?: number; playable?: boolean; error?: boolean }) => {
+    (
+      url: string,
+      meta: { duration?: number; width?: number; height?: number; playable?: boolean; error?: boolean; isImage?: boolean }
+    ) => {
       pendingMetaRef.current[url] = { ...pendingMetaRef.current[url], ...meta };
       if (!metaFlushTimerRef.current) {
         metaFlushTimerRef.current = setTimeout(() => {
@@ -1016,6 +1053,39 @@ export default function AdminDashboardPage() {
             }
             return next;
           });
+
+          // Tự động loại bỏ ảnh nhỏ (< minImagePx theo cả dài/rộng) và video độ phân giải thấp (< minVideoPx)
+          const imgLimit = minImagePxRef.current;
+          const vidLimit = minVideoPxRef.current;
+          const dropImageUrls = new Set<string>();
+          const dropVideoUrls = new Set<string>();
+          for (const [k, v] of Object.entries(batch)) {
+            if (
+              v.isImage &&
+              imgLimit > 0 &&
+              ((v.width && v.width < imgLimit) || (v.height && v.height < imgLimit))
+            ) {
+              dropImageUrls.add(k);
+            } else if (
+              !v.isImage &&
+              vidLimit > 0 &&
+              ((v.width && v.width < vidLimit) || (v.height && v.height < vidLimit))
+            ) {
+              dropVideoUrls.add(k);
+            }
+          }
+          if (dropImageUrls.size > 0 || dropVideoUrls.size > 0) {
+            setScrapedMediaItems((prev) =>
+              prev.filter(
+                (item) =>
+                  !(item.type === "IMAGE" && dropImageUrls.has(item.url)) &&
+                  !(item.type === "VIDEO" && dropVideoUrls.has(item.url))
+              )
+            );
+            setSelectedMediaUrls((prev) =>
+              prev.filter((u) => !dropImageUrls.has(u) && !dropVideoUrls.has(u))
+            );
+          }
         }, 250);
       }
     },
@@ -1138,7 +1208,7 @@ export default function AdminDashboardPage() {
       .filter((m) => {
         if (m.type !== "IMAGE" || !selectedMediaUrls.includes(m.url)) return false;
         const meta = mediaMetaMap[m.url];
-        if (meta && ((meta.width && meta.width < 400) || (meta.height && meta.height < 400))) {
+        if (minImagePx > 0 && meta && ((meta.width && meta.width < minImagePx) || (meta.height && meta.height < minImagePx))) {
           return false;
         }
         return true;
@@ -1327,7 +1397,7 @@ export default function AdminDashboardPage() {
       .filter((m) => {
         if (m.type !== "IMAGE" || !selectedMediaUrls.includes(m.url)) return false;
         const meta = mediaMetaMap[m.url];
-        if (meta && ((meta.width && meta.width < 400) || (meta.height && meta.height < 400))) {
+        if (minImagePx > 0 && meta && ((meta.width && meta.width < minImagePx) || (meta.height && meta.height < minImagePx))) {
           return false;
         }
         return true;
@@ -1806,8 +1876,12 @@ export default function AdminDashboardPage() {
       .map((t) => t.trim().replace(/^#/, ""))
       .filter(Boolean);
 
-    if (splitTags.length === 0 && bulkTagMode === "ADD") {
-      alert("Vui lòng nhập ít nhất 1 nhãn (tag) hợp lệ để gán.");
+    if (splitTags.length === 0 && (bulkTagMode === "ADD" || bulkTagMode === "REMOVE")) {
+      alert(
+        bulkTagMode === "REMOVE"
+          ? "Vui lòng chọn hoặc nhập ít nhất 1 nhãn (tag) để gỡ."
+          : "Vui lòng nhập ít nhất 1 nhãn (tag) hợp lệ để gán."
+      );
       return;
     }
 
@@ -1828,7 +1902,11 @@ export default function AdminDashboardPage() {
 
       setBulkActionMsg({
         type: "success",
-        text: `Đã gán nhãn thành công cho ${selectedMediaIds.length} media!`,
+        text:
+          data.message ||
+          (bulkTagMode === "REMOVE"
+            ? `Đã gỡ nhãn thành công cho ${selectedMediaIds.length} media!`
+            : `Đã gán nhãn thành công cho ${selectedMediaIds.length} media!`),
       });
       setShowBulkTagModal(false);
       setBulkTagInput("");
@@ -2781,6 +2859,91 @@ export default function AdminDashboardPage() {
                     </div>
                   </div>
 
+                  {/* Cấu hình tự động lọc ảnh nhỏ (dài & rộng) và loại video độ phân giải thấp */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-2.5 bg-neutral-850/80 rounded-xl border border-neutral-700/60">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span className="text-xs font-semibold text-neutral-200">
+                        Tự động lọc chất lượng (bỏ theo chiều dài &amp; rộng):
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3 text-xs">
+                      <div className="flex items-center justify-between sm:justify-start gap-2">
+                        <span className="text-neutral-400 shrink-0">Bỏ ảnh nhỏ dưới:</span>
+                        <select
+                          value={minImagePx}
+                          onChange={(e) => {
+                            const nextVal = Number(e.target.value);
+                            setMinImagePx(nextVal);
+                            if (nextVal > 0 && scrapedMediaItems.length > 0) {
+                              const toDrop = new Set(
+                                scrapedMediaItems
+                                  .filter((m) => {
+                                    if (m.type !== "IMAGE") return false;
+                                    const meta = mediaMetaMap[m.url];
+                                    return Boolean(
+                                      meta &&
+                                        ((meta.width && meta.width < nextVal) ||
+                                          (meta.height && meta.height < nextVal))
+                                    );
+                                  })
+                                  .map((m) => m.url)
+                              );
+                              if (toDrop.size > 0) {
+                                setScrapedMediaItems((prev) => prev.filter((m) => !toDrop.has(m.url)));
+                                setSelectedMediaUrls((prev) => prev.filter((u) => !toDrop.has(u)));
+                              }
+                            }
+                          }}
+                          className="min-h-[38px] sm:min-h-0 bg-neutral-800 border border-neutral-700 text-white rounded-lg px-2.5 py-1.5 sm:py-1 text-xs focus:outline-none focus:border-blue-500 font-medium cursor-pointer"
+                        >
+                          <option value={0}>Không lọc</option>
+                          <option value={300}>300px</option>
+                          <option value={400}>400px (Mặc định)</option>
+                          <option value={500}>500px</option>
+                          <option value={600}>600px</option>
+                          <option value={800}>800px</option>
+                        </select>
+                      </div>
+                      <div className="flex items-center justify-between sm:justify-start gap-2">
+                        <span className="text-neutral-400 shrink-0">Bỏ video dưới:</span>
+                        <select
+                          value={minVideoPx}
+                          onChange={(e) => {
+                            const nextVal = Number(e.target.value);
+                            setMinVideoPx(nextVal);
+                            if (nextVal > 0 && scrapedMediaItems.length > 0) {
+                              const toDrop = new Set(
+                                scrapedMediaItems
+                                  .filter((m) => {
+                                    if (m.type !== "VIDEO") return false;
+                                    const meta = mediaMetaMap[m.url];
+                                    return Boolean(
+                                      meta &&
+                                        ((meta.width && meta.width < nextVal) ||
+                                          (meta.height && meta.height < nextVal))
+                                    );
+                                  })
+                                  .map((m) => m.url)
+                              );
+                              if (toDrop.size > 0) {
+                                setScrapedMediaItems((prev) => prev.filter((m) => !toDrop.has(m.url)));
+                                setSelectedMediaUrls((prev) => prev.filter((u) => !toDrop.has(u)));
+                              }
+                            }
+                          }}
+                          className="min-h-[38px] sm:min-h-0 bg-neutral-800 border border-neutral-700 text-white rounded-lg px-2.5 py-1.5 sm:py-1 text-xs focus:outline-none focus:border-blue-500 font-medium cursor-pointer"
+                        >
+                          <option value={0}>Không lọc (Tất cả)</option>
+                          <option value={360}>360px (360p)</option>
+                          <option value={480}>480px (480p)</option>
+                          <option value={720}>720px (720p HD)</option>
+                          <option value={1080}>1080px (1080p Full HD)</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <span className="text-[11px] text-neutral-500">
                       💡 Hỗ trợ quét đồng thời nhiều trang (multi-page). Tự động phân loại ảnh và video, lọc bỏ ảnh rác.
@@ -3220,6 +3383,7 @@ export default function AdminDashboardPage() {
                                     height: h || undefined,
                                     playable: true,
                                     error: false,
+                                    isImage: true,
                                   });
                                 }}
                                 onError={() => {
@@ -4425,7 +4589,7 @@ export default function AdminDashboardPage() {
                         <Tag className="w-5 h-5" />
                       </div>
                       <div>
-                        <h3 className="font-bold text-base text-white">Gán nhãn hàng loạt</h3>
+                        <h3 className="font-bold text-base text-white">Gán / Gỡ nhãn hàng loạt</h3>
                         <p className="text-xs text-neutral-400">
                           Áp dụng cho <strong className="text-blue-400">{selectedMediaIds.length}</strong>{" "}
                           media đã chọn
@@ -4462,7 +4626,7 @@ export default function AdminDashboardPage() {
                       <label className="block text-xs font-semibold text-neutral-400 uppercase tracking-wider mb-2">
                         Phương thức áp dụng
                       </label>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <label
                           className={`p-3 rounded-xl border cursor-pointer flex items-start gap-2.5 transition ${
                             bulkTagMode === "ADD"
@@ -4479,10 +4643,34 @@ export default function AdminDashboardPage() {
                           />
                           <div>
                             <span className="block text-xs font-bold text-white">
-                              Bổ sung thêm nhãn
+                              Bổ sung thêm
                             </span>
                             <span className="text-[11px] leading-tight text-neutral-400">
-                              Giữ nguyên các tag cũ và thêm các tag mới này vào.
+                              Giữ tag cũ và thêm các tag đã chọn.
+                            </span>
+                          </div>
+                        </label>
+
+                        <label
+                          className={`p-3 rounded-xl border cursor-pointer flex items-start gap-2.5 transition ${
+                            bulkTagMode === "REMOVE"
+                              ? "bg-rose-600/10 border-rose-500/50 text-white"
+                              : "bg-neutral-800/60 border-neutral-700/60 text-neutral-400 hover:bg-neutral-800"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="bulkTagMode"
+                            checked={bulkTagMode === "REMOVE"}
+                            onChange={() => setBulkTagMode("REMOVE")}
+                            className="mt-0.5 text-rose-500"
+                          />
+                          <div>
+                            <span className="block text-xs font-bold text-rose-300">
+                              Gỡ các nhãn chọn
+                            </span>
+                            <span className="text-[11px] leading-tight text-neutral-400">
+                              Chỉ gỡ 1–N tag đã chọn, giữ nguyên tag khác.
                             </span>
                           </div>
                         </label>
@@ -4503,10 +4691,10 @@ export default function AdminDashboardPage() {
                           />
                           <div>
                             <span className="block text-xs font-bold text-amber-300">
-                              Thay thế toàn bộ nhãn
+                              Thay thế toàn bộ
                             </span>
                             <span className="text-[11px] leading-tight text-neutral-400">
-                              Xóa hết các tag cũ và chỉ lưu các tag mới này.
+                              Xóa hết tag cũ và chỉ lưu các tag mới.
                             </span>
                           </div>
                         </label>
@@ -4528,14 +4716,20 @@ export default function AdminDashboardPage() {
                       type="button"
                       onClick={handleBulkAssignTags}
                       disabled={isBulkTagging}
-                      className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs text-white font-semibold transition flex items-center gap-1.5 shadow-lg shadow-blue-600/20"
+                      className={`px-4 py-2 rounded-xl disabled:opacity-50 text-xs text-white font-semibold transition flex items-center gap-1.5 shadow-lg ${
+                        bulkTagMode === "REMOVE"
+                          ? "bg-rose-600 hover:bg-rose-500 shadow-rose-600/20"
+                          : "bg-blue-600 hover:bg-blue-500 shadow-blue-600/20"
+                      }`}
                     >
                       {isBulkTagging ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : bulkTagMode === "REMOVE" ? (
+                        <Trash2 className="w-4 h-4" />
                       ) : (
                         <Check className="w-4 h-4" />
                       )}
-                      <span>Xác nhận gán nhãn</span>
+                      <span>{bulkTagMode === "REMOVE" ? "Xác nhận gỡ nhãn" : "Xác nhận gán nhãn"}</span>
                     </button>
                   </div>
                 </div>

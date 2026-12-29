@@ -479,21 +479,19 @@ export default function VideoPlayer({
       ? videoDimensions.width / videoDimensions.height
       : 16 / 9);
 
-  // Tính toán kích thước tự động thu phóng khi xoay ngang:
-  // - zoomMode === "fill": Chiều dài video (width) tự động phóng to bằng chiều lớn nhất của màn hình (maxScreenDim)
-  // - zoomMode === "fit": Chiều ngang video thu vừa khít chiều nhỏ của màn hình không bị cắt mép
+  // Tính toán kích thước tự động thu phóng khi xoay 90°/270°:
+  // - zoomMode === "fill": Phóng to full màn hình theo chiều ngắn nhất của video (cover, không viền đen)
+  // - zoomMode === "fit": Thu vừa khít màn hình không bị cắt mép (contain)
   let rotatedWidth = 0;
   let rotatedHeight = 0;
 
   if (isRotated90) {
     if (zoomMode === "fill") {
-      const targetLength = isPortrait ? maxScreenDim : screenHeight;
-      rotatedWidth = targetLength;
-      rotatedHeight = targetLength / videoAspect;
+      rotatedWidth = Math.max(screenHeight, screenWidth * videoAspect);
+      rotatedHeight = rotatedWidth / videoAspect;
     } else {
-      const targetBreadth = isPortrait ? minScreenDim : screenWidth;
-      rotatedHeight = targetBreadth;
-      rotatedWidth = targetBreadth * videoAspect;
+      rotatedWidth = Math.min(screenHeight, screenWidth * videoAspect);
+      rotatedHeight = rotatedWidth / videoAspect;
     }
   }
 
@@ -536,7 +534,9 @@ export default function VideoPlayer({
           playsInline
           loop
           preload="metadata"
-          className="w-full h-full object-contain pointer-events-none select-none"
+          className={`w-full h-full ${
+            zoomMode === "fill" ? "object-cover" : "object-contain"
+          } pointer-events-none select-none`}
           onTimeUpdate={() => {
             if (!isScrubbing && videoRef.current) {
               setCurrentTime(videoRef.current.currentTime);
@@ -635,27 +635,25 @@ export default function VideoPlayer({
           <RotateCw className="w-5 h-5 sm:w-6 sm:h-6" />
         </button>
 
-        {/* Nút chuyển đổi thu phóng lớn nhất (Fill) / vừa khung (Fit) khi đang xoay */}
-        {isRotated90 && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              setZoomMode((prev) => (prev === "fill" ? "fit" : "fill"));
-            }}
-            title={
-              zoomMode === "fill"
-                ? "Thu vừa khung hình (Fit)"
-                : "Phóng to theo chiều lớn nhất của màn hình (Fill)"
-            }
-            className="w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-xl hover:bg-black/75 active:scale-90 transition-all border border-white/15 shadow-xl"
-          >
-            {zoomMode === "fill" ? (
-              <Minimize2 className="w-5 h-5 sm:w-6 sm:h-6 text-sky-400" />
-            ) : (
-              <Maximize2 className="w-5 h-5 sm:w-6 sm:h-6 text-neutral-300" />
-            )}
-          </button>
-        )}
+        {/* Nút chuyển đổi thu phóng full màn hình (Fill) / vừa khung (Fit) */}
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            setZoomMode((prev) => (prev === "fill" ? "fit" : "fill"));
+          }}
+          title={
+            zoomMode === "fill"
+              ? "Thu vừa khung hình (Fit)"
+              : "Phóng to full màn hình theo chiều ngắn nhất (Fill)"
+          }
+          className="w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-xl hover:bg-black/75 active:scale-90 transition-all border border-white/15 shadow-xl"
+        >
+          {zoomMode === "fill" ? (
+            <Minimize2 className="w-5 h-5 sm:w-6 sm:h-6 text-sky-400" />
+          ) : (
+            <Maximize2 className="w-5 h-5 sm:w-6 sm:h-6 text-neutral-300" />
+          )}
+        </button>
 
         {/* Nút Bật/Tắt âm thanh */}
         <button

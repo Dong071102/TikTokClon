@@ -10,7 +10,7 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    const { url, urls, deepCrawl, maxDeepPerUrl, delayMs, concurrency, prefetchedHtml } = body;
+    const { url, urls, deepCrawl, maxDeepPerUrl, delayMs, concurrency, minImagePx, prefetchedHtml } = body;
 
     let targetUrls: string[] = [];
 
@@ -62,6 +62,7 @@ export async function POST(request: Request) {
               maxDeepPerUrl: typeof maxDeepPerUrl === "number" ? maxDeepPerUrl : 20,
               delayMs: typeof delayMs === "number" ? delayMs : 1000,
               concurrency: typeof concurrency === "number" ? concurrency : 2,
+              minImagePx: typeof minImagePx === "number" ? minImagePx : 400,
               prefetchedHtml:
                 prefetchedHtml && typeof prefetchedHtml === "object" ? prefetchedHtml : undefined,
               onProgress: (progress) => {
@@ -102,6 +103,7 @@ export async function POST(request: Request) {
       maxDeepPerUrl: typeof maxDeepPerUrl === "number" ? maxDeepPerUrl : 20,
       delayMs: typeof delayMs === "number" ? delayMs : 1000,
       concurrency: typeof concurrency === "number" ? concurrency : 2,
+      minImagePx: typeof minImagePx === "number" ? minImagePx : 400,
       prefetchedHtml:
         prefetchedHtml && typeof prefetchedHtml === "object" ? prefetchedHtml : undefined,
     });

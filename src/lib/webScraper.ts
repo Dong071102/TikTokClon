@@ -1,6 +1,64 @@
 import crypto from "crypto";
+import sharp from "sharp";
 import { extractTubeMediaFromText } from "./tubeExtractor";
 import { extractTwitterMedia, extractTikTokMedia } from "./extractor";
+
+const scrapedImgSizeCache = new Map<string, { width: number; height: number } | null>();
+
+// Kiểm tra nhanh kích thước ảnh qua 48KB đầu tiên (Range GET) để tự động loại ảnh nhỏ (<400px) ngay khi cào
+async function probeScrapedImageSize(url: string): Promise<{ width: number; height: number } | null> {
+  if (scrapedImgSizeCache.has(url)) return scrapedImgSizeCache.get(url) ?? null;
+  if (!/^https?:\/\//i.test(url)) return null;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3500);
+  try {
+    let origin = "";
+    try {
+      origin = new URL(url).origin;
+    } catch {}
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        Range: "bytes=0-49151",
+        ...(origin ? { Referer: origin + "/" } : {}),
+      },
+    });
+    if (!res.ok && res.status !== 206) {
+      clearTimeout(timer);
+      return null;
+    }
+
+    const reader = res.body?.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    if (reader) {
+      while (totalBytes < 65536) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          totalBytes += value.length;
+        }
+      }
+      reader.cancel().catch(() => {});
+    }
+    clearTimeout(timer);
+    ctrl.abort();
+
+    const meta = await sharp(Buffer.concat(chunks)).metadata();
+    if (meta.width && meta.height) {
+      const dims = { width: meta.width, height: meta.height };
+      scrapedImgSizeCache.set(url, dims);
+      return dims;
+    }
+  } catch {
+    clearTimeout(timer);
+  }
+  return null;
+}
 
 export interface ScrapedMediaItem {
   id: string;
@@ -46,6 +104,7 @@ export interface ScrapeMultipleOptions {
   maxDeepPerUrl?: number;
   delayMs?: number;
   concurrency?: number;
+  minImagePx?: number;
   prefetchedHtml?: Record<string, string>;
   onProgress?: (progress: ScrapeProgressInfo) => void;
 }
@@ -1823,8 +1882,45 @@ export async function scrapeMultipleWebUrls(
     }
   });
 
-  const images = allItems.filter((m) => m.type === "IMAGE").map((m) => m.url);
-  const videos = allItems.filter((m) => m.type === "VIDEO").map((m) => m.url);
+  // Tự động lọc bỏ các hình ảnh nhỏ (chiều rộng HOẶC chiều cao < minImagePx) ngay trên server
+  const minImagePx = typeof options?.minImagePx === "number" ? Math.max(0, options.minImagePx) : 400;
+  const imageItemsToCheck = minImagePx > 0 ? allItems.filter((m) => m.type === "IMAGE") : [];
+  const smallImageUrls = new Set<string>();
+  if (imageItemsToCheck.length > 0) {
+    options?.onProgress?.({
+      stage: "scraping",
+      current: finalUrlsToScrape.length,
+      total: finalUrlsToScrape.length,
+      percent: 96,
+      foundImages: imageItemsToCheck.length,
+      foundVideos: allItems.length - imageItemsToCheck.length,
+      message: `Đang tự động lọc bỏ ảnh nhỏ (<${minImagePx}px) trong ${imageItemsToCheck.length} ảnh...`,
+    });
+
+    const probeConcurrency = 24;
+    let cursorIdx = 0;
+    const workers = Array.from(
+      { length: Math.min(probeConcurrency, imageItemsToCheck.length) },
+      async () => {
+        while (cursorIdx < imageItemsToCheck.length) {
+          const item = imageItemsToCheck[cursorIdx++];
+          const dims = await probeScrapedImageSize(item.url);
+          if (dims && (dims.width < minImagePx || dims.height < minImagePx)) {
+            smallImageUrls.add(item.url);
+          }
+        }
+      }
+    );
+    await Promise.all(workers);
+  }
+
+  const filteredItems =
+    smallImageUrls.size > 0
+      ? allItems.filter((m) => !(m.type === "IMAGE" && smallImageUrls.has(m.url)))
+      : allItems;
+
+  const images = filteredItems.filter((m) => m.type === "IMAGE").map((m) => m.url);
+  const videos = filteredItems.filter((m) => m.type === "VIDEO").map((m) => m.url);
 
   options?.onProgress?.({
     stage: "completed",
@@ -1834,18 +1930,21 @@ export async function scrapeMultipleWebUrls(
     currentUrl: finalUrlsToScrape[finalUrlsToScrape.length - 1],
     foundImages: images.length,
     foundVideos: videos.length,
-    message: `Hoàn tất! Tìm thấy ${images.length} hình ảnh và ${videos.length} video.`,
+    message:
+      smallImageUrls.size > 0
+        ? `Hoàn tất! Tìm thấy ${images.length} ảnh lớn và ${videos.length} video (đã tự động bỏ ${smallImageUrls.size} ảnh nhỏ <${minImagePx}px).`
+        : `Hoàn tất! Tìm thấy ${images.length} hình ảnh và ${videos.length} video.`,
   });
 
   return {
     pages,
-    items: allItems,
+    items: filteredItems,
     images,
     videos,
     title: mainTitle,
     totalImages: images.length,
     totalVideos: videos.length,
-    totalFound: allItems.length,
+    totalFound: filteredItems.length,
   };
 }
 

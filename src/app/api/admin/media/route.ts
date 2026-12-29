@@ -206,18 +206,53 @@ export async function PATCH(request: Request) {
 
   try {
     const body = await request.json();
-    const { ids, tags = [], mode = "ADD" } = body; // mode: "ADD" | "REPLACE"
+    const { ids, tags = [], mode = "ADD" } = body; // mode: "ADD" | "REPLACE" | "REMOVE"
 
     if (!Array.isArray(ids) || ids.length === 0) {
-      return NextResponse.json({ error: "Vui lòng chọn ít nhất một mục để gán nhãn" }, { status: 400 });
+      return NextResponse.json({ error: "Vui lòng chọn ít nhất một mục để thao tác nhãn" }, { status: 400 });
     }
 
     const tagNames: string[] = Array.isArray(tags)
       ? tags.map((t: string) => t.trim().replace(/^#/, "")).filter(Boolean)
       : [];
 
-    if (tagNames.length === 0 && mode === "ADD") {
-      return NextResponse.json({ error: "Vui lòng nhập ít nhất 1 nhãn (tag) hợp lệ" }, { status: 400 });
+    if (tagNames.length === 0 && (mode === "ADD" || mode === "REMOVE")) {
+      return NextResponse.json(
+        { error: mode === "REMOVE" ? "Vui lòng chọn ít nhất 1 nhãn (tag) để gỡ" : "Vui lòng nhập ít nhất 1 nhãn (tag) hợp lệ" },
+        { status: 400 }
+      );
+    }
+
+    if (mode === "REMOVE") {
+      const slugs = Array.from(new Set(tagNames.map((n) => n.toLowerCase().replace(/\s+/g, "-"))));
+      const matchedTags = await prisma.tag.findMany({
+        where: {
+          OR: [
+            { slug: { in: slugs } },
+            { name: { in: tagNames, mode: "insensitive" } },
+          ],
+        },
+        select: { id: true },
+      });
+
+      const matchedTagIds = matchedTags.map((t) => t.id);
+      let removedLinks = 0;
+      if (matchedTagIds.length > 0) {
+        const delRes = await prisma.mediaItemTag.deleteMany({
+          where: {
+            mediaItemId: { in: ids },
+            tagId: { in: matchedTagIds },
+          },
+        });
+        removedLinks = delRes.count;
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: `Đã gỡ ${tagNames.length} nhãn khỏi ${ids.length} media (${removedLinks} liên kết đã xóa)`,
+        count: ids.length,
+        removedLinks,
+      });
     }
 
     await prisma.$transaction(async (tx) => {
