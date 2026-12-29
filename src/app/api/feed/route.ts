@@ -2,6 +2,104 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 
+// Fisher-Yates shuffle chuẩn (không thiên lệch như Array.sort(() => Math.random() - 0.5))
+function shuffleArray<T>(arr: T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+interface PoolCandidate {
+  id: string;
+  type: "VIDEO" | "IMAGE";
+  primaryTagId: string;
+}
+
+// Chọn ngẫu nhiên phân tầng theo tag (tránh 1 tag lớn lấn át toàn bộ feed và hạn chế 2 bài cùng tag đứng cạnh nhau)
+function pickStratifiedByTag(candidates: PoolCandidate[], count: number): PoolCandidate[] {
+  if (count <= 0 || candidates.length === 0) return [];
+  if (candidates.length <= count) return shuffleArray(candidates);
+
+  const buckets = new Map<string, PoolCandidate[]>();
+  for (const c of candidates) {
+    const list = buckets.get(c.primaryTagId) || [];
+    list.push(c);
+    buckets.set(c.primaryTagId, list);
+  }
+
+  // Xáo trộn từng nhóm tag và xáo trộn thứ tự các nhóm tag
+  const entries = shuffleArray(
+    Array.from(buckets.entries()).map(([tagId, list]) => ({
+      tagId,
+      items: shuffleArray(list),
+    }))
+  );
+
+  // Vòng xoay chọn mỗi tag 1 bài/lượt để đa dạng tối đa giữa các tag
+  const picked: PoolCandidate[] = [];
+  let active = entries;
+  while (picked.length < count && active.length > 0) {
+    const nextActive: typeof active = [];
+    for (const bucket of active) {
+      if (picked.length >= count) break;
+      const item = bucket.items.pop();
+      if (item) picked.push(item);
+      if (bucket.items.length > 0) nextActive.push(bucket);
+    }
+    active = shuffleArray(nextActive);
+  }
+
+  return picked;
+}
+
+// Xen kẽ hài hoà giữa Video và Ảnh/Album (tránh dồn cục nhiều ảnh hoặc nhiều video liên tiếp)
+function interleaveBalanced(videos: PoolCandidate[], images: PoolCandidate[]): PoolCandidate[] {
+  if (videos.length === 0) return images;
+  if (images.length === 0) return videos;
+
+  const major = videos.length >= images.length ? videos : images;
+  const minor = videos.length >= images.length ? images : videos;
+
+  const result: PoolCandidate[] = [];
+  const step = major.length / minor.length;
+  // Dịch pha ngẫu nhiên để không luôn bắt đầu bằng cùng 1 kiểu
+  const offset = Math.random() * step;
+  let minorIdx = 0;
+
+  for (let i = 0; i < major.length; i++) {
+    if (minorIdx < minor.length && i >= Math.floor(minorIdx * step + offset)) {
+      result.push(minor[minorIdx++]);
+    }
+    result.push(major[i]);
+  }
+  while (minorIdx < minor.length) {
+    result.push(minor[minorIdx++]);
+  }
+
+  // Giảm tối đa trường hợp 2 bài liên tiếp có cùng primaryTagId
+  for (let i = 1; i < result.length - 1; i++) {
+    if (
+      result[i].primaryTagId !== "__untagged__" &&
+      result[i].primaryTagId === result[i - 1].primaryTagId
+    ) {
+      const swapIdx = result.findIndex(
+        (cand, idx) =>
+          idx > i &&
+          cand.type === result[i].type &&
+          cand.primaryTagId !== result[i - 1].primaryTagId
+      );
+      if (swapIdx !== -1) {
+        [result[i], result[swapIdx]] = [result[swapIdx], result[i]];
+      }
+    }
+  }
+
+  return result;
+}
+
 export async function GET(request: Request) {
   const user = await getCurrentUser(request);
   if (!user) {
@@ -183,9 +281,29 @@ export async function GET(request: Request) {
       });
     }
 
-    // Chế độ Ngẫu nhiên (Random Mode)
+    // Chế độ Ngẫu nhiên thông minh (Phân tầng theo Tag + Cân bằng Video/Ảnh + Tránh lặp bài vừa xem)
     if (sort === "random") {
-      const totalCount = await prisma.mediaItem.count({ where });
+      const excludeParam = searchParams.get("excludeIds") || "";
+      const excludeIds = new Set(
+        excludeParam
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 200)
+      );
+      if (initialItem?.id) excludeIds.add(initialItem.id);
+
+      // Lấy danh sách ứng viên siêu nhẹ (chỉ id, type và tagIds) để random đều trên toàn bộ tập dữ liệu
+      const rawPool = await prisma.mediaItem.findMany({
+        where,
+        select: {
+          id: true,
+          type: true,
+          tags: { select: { tagId: true } },
+        },
+      });
+
+      const totalCount = rawPool.length;
       if (totalCount === 0) {
         if (initialItem) {
           return NextResponse.json({
@@ -198,26 +316,83 @@ export async function GET(request: Request) {
         return NextResponse.json({ success: true, items: [], nextCursor: null });
       }
 
-      // Chọn ngẫu nhiên vị trí offset
-      const maxSkip = Math.max(0, totalCount - limit);
-      const randomSkip = Math.floor(Math.random() * (maxSkip + 1));
+      // Ưu tiên chọn các bài chưa xem gần đây; nếu đã xem gần hết thì tự mở lại toàn bộ kho
+      const unseenPool = rawPool.filter((item) => !excludeIds.has(item.id));
+      const workingPool = unseenPool.length >= Math.min(limit, totalCount) ? unseenPool : rawPool;
 
-      const items = await prisma.mediaItem.findMany({
-        where,
-        take: limit,
-        skip: randomSkip,
+      // Đếm tần suất từng tag trong pool để gán primaryTag = tag ít phổ biến nhất của bài đó
+      // (giúp tag nhỏ không bị tag khổng lồ như xamvn/tiktok che khuất)
+      const tagFreq = new Map<string, number>();
+      for (const item of workingPool) {
+        for (const t of item.tags) {
+          tagFreq.set(t.tagId, (tagFreq.get(t.tagId) || 0) + 1);
+        }
+      }
+
+      const videos: PoolCandidate[] = [];
+      const images: PoolCandidate[] = [];
+
+      for (const item of workingPool) {
+        let primaryTagId = "__untagged__";
+        if (item.tags.length > 0) {
+          let bestId = item.tags[0].tagId;
+          let bestFreq = tagFreq.get(bestId) ?? Infinity;
+          for (let i = 1; i < item.tags.length; i++) {
+            const tid = item.tags[i].tagId;
+            const freq = tagFreq.get(tid) ?? Infinity;
+            if (freq < bestFreq) {
+              bestFreq = freq;
+              bestId = tid;
+            }
+          }
+          primaryTagId = bestId;
+        }
+
+        const candidate: PoolCandidate = {
+          id: item.id,
+          type: item.type,
+          primaryTagId,
+        };
+        if (item.type === "VIDEO") videos.push(candidate);
+        else images.push(candidate);
+      }
+
+      // Cân bằng tỷ lệ Video / Ảnh-Album khi cả 2 loại đều có mặt (~65% Video, ~35% Ảnh/Album)
+      let videoQuota = 0;
+      let imageQuota = 0;
+      if (videos.length > 0 && images.length > 0) {
+        imageQuota = Math.min(images.length, Math.max(1, Math.round(limit * 0.35)));
+        videoQuota = Math.min(videos.length, limit - imageQuota);
+        // Nếu video ít hơn quota, bù thêm từ ảnh
+        if (videoQuota + imageQuota < limit) {
+          imageQuota = Math.min(images.length, limit - videoQuota);
+        }
+      } else if (videos.length > 0) {
+        videoQuota = Math.min(videos.length, limit);
+      } else {
+        imageQuota = Math.min(images.length, limit);
+      }
+
+      const pickedVideos = pickStratifiedByTag(videos, videoQuota);
+      const pickedImages = pickStratifiedByTag(images, imageQuota);
+      const orderedCandidates = interleaveBalanced(pickedVideos, pickedImages);
+      const pickedIds = orderedCandidates.map((c) => c.id);
+
+      // Nạp đầy đủ thông tin chỉ cho các bài đã chọn và giữ đúng thứ tự xen kẽ
+      const hydrated = await prisma.mediaItem.findMany({
+        where: { id: { in: pickedIds } },
         include: {
           tags: {
             include: { tag: true },
           },
         },
       });
+      const byId = new Map(hydrated.map((h) => [h.id, h]));
+      const orderedItems = pickedIds.map((id) => byId.get(id)).filter(Boolean);
 
-      // Xáo trộn ngẫu nhiên danh sách trả về
-      const shuffled = items.sort(() => Math.random() - 0.5);
       const listToReturn = initialItem
-        ? [initialItem, ...shuffled.filter((i) => i.id !== initialItem.id)]
-        : shuffled;
+        ? [initialItem, ...orderedItems.filter((i: any) => i.id !== initialItem.id)]
+        : orderedItems;
 
       return NextResponse.json({
         success: true,

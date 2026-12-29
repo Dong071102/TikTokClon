@@ -271,8 +271,83 @@ export async function PATCH(request: Request) {
   }
 }
 
-// Hàm phụ trợ tạo 1 Media Item vào cơ sở dữ liệu
-async function createMediaRecord(data: any) {
+// Gỡ lớp bọc [video]https%3A//... nếu có (thường gặp khi cào từ các diễn đàn như xamvn)
+function unwrapMediaUrl(rawUrl: string): string {
+  const s = rawUrl.trim();
+  const m = s.match(/\[video\](https?(?:%3A|:)\/\/.+)$/i);
+  if (m) {
+    try {
+      return decodeURIComponent(m[1]).trim();
+    } catch {
+      return m[1].replace(/%3A/gi, ":").trim();
+    }
+  }
+  return s;
+}
+
+// Tạo các chuỗi hậu tố đường dẫn dùng để khớp trùng media khác domain/TLD (vd: xamvn.vn/path <-> xamvn.help/path, cdn.anh.moe/s9/X <-> s9.amvideo.cfd/X)
+function getCrossDomainMatchSuffixes(rawUrl: string): string[] {
+  const suffixes: string[] = [];
+  const clean = unwrapMediaUrl(rawUrl);
+
+  const anhMatch = clean.match(/^https?:\/\/cdn\.(?:anh|save)\.moe\/(s\d+)\/([^/?#]+)$/i);
+  if (anhMatch) {
+    suffixes.push(`/${anhMatch[1]}/${anhMatch[2]}`, `/${anhMatch[2]}`);
+    return Array.from(new Set(suffixes));
+  }
+  const amvMatch = clean.match(/^https?:\/\/(s\d+)\.amvideo\.[^/]+\/([^/?#]+)$/i);
+  if (amvMatch) {
+    suffixes.push(`/${amvMatch[1]}/${amvMatch[2]}`, `/${amvMatch[2]}`);
+    return Array.from(new Set(suffixes));
+  }
+
+  try {
+    const u = new URL(clean);
+    const path = u.pathname.replace(/\/+$/, "");
+    if (path.length >= 6) {
+      suffixes.push(`${path}${u.search}`);
+    }
+  } catch {}
+
+  return suffixes;
+}
+
+// Kiểm tra nhanh URL media còn sống/phát được hay không (HTTP 2xx/3xx)
+async function isMediaUrlAlive(url: string): Promise<boolean> {
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        Range: "bytes=0-0",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      },
+      redirect: "follow",
+      signal: AbortSignal.timeout(4000),
+    });
+    res.body?.cancel?.().catch(() => {});
+    return res.status >= 200 && res.status < 400;
+  } catch {
+    return false;
+  }
+}
+
+// Kiểm tra URL nguồn có phải trang chi tiết 1 video đơn lẻ (thường có link CDN hết hạn theo token)
+function isSingleVideoSourceUrl(url: string): boolean {
+  return (
+    /tiktok\.com\/.*\/(?:video|photo)\/\d+/i.test(url) ||
+    /pornhub\.com\/view_video\.php\?viewkey=/i.test(url) ||
+    /redtube\.com\/\d+/i.test(url) ||
+    /youporn\.com\/watch\/\d+/i.test(url) ||
+    /hentaiz\.[^/]+\/watch\/[^/?#]+/i.test(url) ||
+    /viet69\.[^/]+\/[^/?#]+\/?$/i.test(url) ||
+    /zpic\.org\/[a-zA-Z0-9_-]{3,20}\/?$/i.test(url)
+  );
+}
+
+// Hàm phụ trợ tạo 1 Media Item vào cơ sở dữ liệu (nếu trùng URL media thì tự động gộp tag)
+async function createMediaRecord(data: any): Promise<{ item: any; merged: boolean }> {
   const {
     type, // "IMAGE" | "VIDEO"
     sourceType, // "X_TWITTER" | "TIKTOK" | "INSTAGRAM" | "DIRECT_LINK" | "UPLOAD" | "WEB_SCRAPE"
@@ -288,6 +363,7 @@ async function createMediaRecord(data: any) {
     duration = null,
     width = null,
     height = null,
+    _skipSourceUrlMatch = false,
   } = data;
 
   let finalMediaUrl =
@@ -297,11 +373,12 @@ async function createMediaRecord(data: any) {
   let finalThumbnailUrl = thumbnailUrl;
   let finalTitle = title;
   let finalIsLandscape = isLandscape;
+  const cleanSourceUrl = typeof sourceUrl === "string" ? sourceUrl.trim() || null : null;
 
   // Tự động phân tích bóc tách nếu mediaUrl rỗng hoặc là blob URL (phổ biến khi Twitter phát video)
-  if ((!finalMediaUrl || finalMediaUrl.startsWith("blob:")) && sourceUrl) {
+  if ((!finalMediaUrl || finalMediaUrl.startsWith("blob:")) && cleanSourceUrl) {
     try {
-      const extracted = await extractMediaFromUrl(sourceUrl);
+      const extracted = await extractMediaFromUrl(cleanSourceUrl);
       if (extracted) {
         finalMediaUrl = extracted.mediaUrl;
         finalType = finalType || extracted.type;
@@ -319,8 +396,107 @@ async function createMediaRecord(data: any) {
     }
   }
 
+  if (typeof finalMediaUrl === "string") {
+    finalMediaUrl = unwrapMediaUrl(finalMediaUrl);
+  }
+
   if (!finalType || !finalMediaUrl) {
     throw new Error("Thiếu thông tin mediaUrl hoặc galleryUrls hoặc type");
+  }
+
+  // Xử lý & khử trùng lặp Tags theo slug
+  const uniqueTagsBySlug = new Map<string, string>();
+  if (Array.isArray(tags)) {
+    for (const rawTag of tags) {
+      const cleanName = String(rawTag || "").trim().replace(/^#/, "");
+      if (!cleanName) continue;
+      const slug = cleanName.toLowerCase().replace(/\s+/g, "-");
+      if (!uniqueTagsBySlug.has(slug)) {
+        uniqueTagsBySlug.set(slug, cleanName);
+      }
+    }
+  }
+
+  // Kiểm tra media trùng URL:
+  // 1) Khớp chính xác mediaUrl
+  let existingItem = await prisma.mediaItem.findFirst({
+    where: { mediaUrl: finalMediaUrl },
+  });
+
+  // 2) Khớp cùng đường dẫn file khác domain/TLD (vd: xamvn.vn/path <-> xamvn.help/path, cdn-77 <-> cdn-78, anh.moe <-> amvideo)
+  if (!existingItem) {
+    const suffixes = getCrossDomainMatchSuffixes(finalMediaUrl);
+    if (suffixes.length > 0) {
+      const candidates = await prisma.mediaItem.findMany({
+        where: {
+          type: finalType,
+          OR: suffixes.map((s) => ({ mediaUrl: { endsWith: s, mode: "insensitive" as const } })),
+        },
+        take: 10,
+      });
+      existingItem =
+        candidates.find((c) => {
+          const cSuffixes = getCrossDomainMatchSuffixes(c.mediaUrl);
+          return cSuffixes.some((cs) => suffixes.some((fs) => cs.toLowerCase() === fs.toLowerCase()));
+        }) || null;
+    }
+  }
+
+  // 3) Dự phòng khớp sourceUrl cho trang 1 video có token đổi theo phiên
+  if (!existingItem && !_skipSourceUrlMatch && finalType === "VIDEO" && cleanSourceUrl && isSingleVideoSourceUrl(cleanSourceUrl)) {
+    existingItem = await prisma.mediaItem.findFirst({
+      where: { sourceUrl: cleanSourceUrl, type: "VIDEO" },
+    });
+  }
+
+  if (existingItem) {
+    // Nếu 2 URL khác domain/token trên bản DIRECT_LINK, kiểm tra link nào còn sống để giữ link chạy được
+    let chosenMediaUrl = existingItem.mediaUrl;
+    if (existingItem.storageMode === "DIRECT_LINK" && existingItem.mediaUrl !== finalMediaUrl) {
+      const [oldAlive, newAlive] = await Promise.all([
+        isMediaUrlAlive(existingItem.mediaUrl),
+        isMediaUrlAlive(finalMediaUrl),
+      ]);
+      if (newAlive && !oldAlive) {
+        chosenMediaUrl = finalMediaUrl;
+      } else if (newAlive && oldAlive) {
+        // Cả 2 đều sống: ưu tiên link mới nhất
+        chosenMediaUrl = finalMediaUrl;
+      }
+    }
+
+    const mergedItem = await prisma.$transaction(async (tx) => {
+      for (const [slug, tagName] of uniqueTagsBySlug.entries()) {
+        const tag = await tx.tag.upsert({
+          where: { slug },
+          update: {},
+          create: { name: tagName, slug },
+        });
+        await tx.mediaItemTag.upsert({
+          where: {
+            mediaItemId_tagId: {
+              mediaItemId: existingItem.id,
+              tagId: tag.id,
+            },
+          },
+          update: {},
+          create: {
+            mediaItemId: existingItem.id,
+            tagId: tag.id,
+          },
+        });
+      }
+
+      if (chosenMediaUrl !== existingItem.mediaUrl) {
+        return await tx.mediaItem.update({
+          where: { id: existingItem.id },
+          data: { mediaUrl: chosenMediaUrl },
+        });
+      }
+      return existingItem;
+    });
+
+    return { item: mergedItem, merged: true };
   }
 
   let localPath: string | null = null;
@@ -355,17 +531,12 @@ async function createMediaRecord(data: any) {
     }
   }
 
-  // Xử lý Tags
-  const tagNames: string[] = Array.isArray(tags)
-    ? tags.map((t: string) => t.trim().replace(/^#/, "")).filter(Boolean)
-    : [];
-
-  return await prisma.$transaction(async (tx) => {
+  const createdItem = await prisma.$transaction(async (tx) => {
     const item = await tx.mediaItem.create({
       data: {
         type: finalType,
         sourceType: sourceType || "DIRECT_LINK",
-        sourceUrl: sourceUrl || null,
+        sourceUrl: cleanSourceUrl,
         storageMode: storageMode === "LOCAL_STORAGE" ? "LOCAL_STORAGE" : "DIRECT_LINK",
         mediaUrl: finalMediaUrl,
         galleryUrls: finalGalleryUrls,
@@ -381,16 +552,22 @@ async function createMediaRecord(data: any) {
     });
 
     // Liên kết Tags
-    for (const tagName of tagNames) {
-      const slug = tagName.toLowerCase().replace(/\s+/g, "-");
+    for (const [slug, tagName] of uniqueTagsBySlug.entries()) {
       const tag = await tx.tag.upsert({
         where: { slug },
         update: {},
         create: { name: tagName, slug },
       });
 
-      await tx.mediaItemTag.create({
-        data: {
+      await tx.mediaItemTag.upsert({
+        where: {
+          mediaItemId_tagId: {
+            mediaItemId: item.id,
+            tagId: tag.id,
+          },
+        },
+        update: {},
+        create: {
           mediaItemId: item.id,
           tagId: tag.id,
         },
@@ -399,6 +576,8 @@ async function createMediaRecord(data: any) {
 
     return item;
   });
+
+  return { item: createdItem, merged: false };
 }
 
 export async function POST(request: Request) {
@@ -419,14 +598,17 @@ export async function POST(request: Request) {
     // Hỗ trợ lưu hàng loạt (Batch insert) khi truyền mảng items
     if (Array.isArray(body.items) && body.items.length > 0) {
       const createdItems = [];
+      let mergedCount = 0;
       for (const itemData of body.items) {
-        const item = await createMediaRecord(itemData);
-        createdItems.push(item);
+        const res = await createMediaRecord(itemData);
+        createdItems.push(res.item);
+        if (res.merged) mergedCount++;
       }
       return NextResponse.json(
         {
           success: true,
           count: createdItems.length,
+          mergedCount,
           items: createdItems,
         },
         { headers: { "Access-Control-Allow-Origin": "*" } }
@@ -455,7 +637,7 @@ export async function POST(request: Request) {
                     ? `${baseTitle} (${i + 1}/${videos.length})`
                     : `Video ${i + 1}/${videos.length}`
                   : baseTitle;
-              const item = await createMediaRecord({
+              const res = await createMediaRecord({
                 ...body,
                 type: "VIDEO",
                 sourceType: body.sourceType || extracted.sourceType,
@@ -464,12 +646,13 @@ export async function POST(request: Request) {
                 thumbnailUrl: v.thumbnailUrl || extracted.thumbnailUrl || body.thumbnailUrl,
                 title: vTitle,
                 isLandscape: body.isLandscape ?? extracted.isLandscape,
+                _skipSourceUrlMatch: true,
               });
-              createdItems.push(item);
+              createdItems.push(res.item);
             }
 
             if (images.length > 0) {
-              const imgItem = await createMediaRecord({
+              const imgRes = await createMediaRecord({
                 ...body,
                 type: "IMAGE",
                 sourceType: body.sourceType || extracted.sourceType,
@@ -477,8 +660,9 @@ export async function POST(request: Request) {
                 galleryUrls: images.length > 1 ? images.map((im) => im.mediaUrl) : [],
                 thumbnailUrl: images[0].thumbnailUrl || images[0].mediaUrl,
                 title: baseTitle,
+                _skipSourceUrlMatch: true,
               });
-              createdItems.push(imgItem);
+              createdItems.push(imgRes.item);
             }
 
             return NextResponse.json(
@@ -498,9 +682,9 @@ export async function POST(request: Request) {
     }
 
     // Lưu 1 item đơn lẻ
-    const createdItem = await createMediaRecord(body);
+    const { item: createdItem, merged } = await createMediaRecord(body);
     return NextResponse.json(
-      { success: true, count: 1, item: createdItem },
+      { success: true, count: 1, merged, item: createdItem },
       { headers: { "Access-Control-Allow-Origin": "*" } }
     );
   } catch (err: any) {

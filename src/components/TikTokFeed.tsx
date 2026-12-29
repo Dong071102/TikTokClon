@@ -94,32 +94,39 @@ function processFeedItems(
     return result;
   }
 
+function fisherYatesShuffle<T>(arr: T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
   // Nếu toàn bộ rawItems là gallery
   if (result.length === 0) {
-    return sort === "random"
-      ? [...galleryPhotos].sort(() => Math.random() - 0.5)
-      : galleryPhotos;
+    return sort === "random" ? fisherYatesShuffle(galleryPhotos) : galleryPhotos;
   }
 
-  // Trộn (interleave / shuffle) các ảnh gallery xen kẽ với các bài viết khác
-  if (sort === "random") {
-    return [...result, ...galleryPhotos].sort(() => Math.random() - 0.5);
-  }
-
-  // Nếu chế độ Mới nhất hoặc Cũ nhất: Trộn xen kẽ (interleave) hài hoà
+  // Nếu bật random: xáo trộn đều ảnh gallery rồi xen kẽ nhịp nhàng với video/ảnh đơn (tránh dồn cục nhiều ảnh liên tiếp)
+  const orderedGallery = sort === "random" ? fisherYatesShuffle(galleryPhotos) : galleryPhotos;
   const mixed: MediaItem[] = [];
   let gPtr = 0;
-  const ratio = Math.max(1, Math.floor(galleryPhotos.length / result.length));
+  // Khi có video/ảnh đơn, giữ tỷ lệ xen kẽ tối đa 1-2 ảnh gallery sau mỗi bài để trải nghiệm cuộn hài hoà
+  const ratio =
+    sort === "random"
+      ? Math.max(1, Math.min(2, Math.ceil(orderedGallery.length / result.length)))
+      : Math.max(1, Math.floor(orderedGallery.length / result.length));
 
   for (let i = 0; i < result.length; i++) {
     mixed.push(result[i]);
-    for (let k = 0; k < ratio && gPtr < galleryPhotos.length; k++) {
-      mixed.push(galleryPhotos[gPtr++]);
+    for (let k = 0; k < ratio && gPtr < orderedGallery.length; k++) {
+      mixed.push(orderedGallery[gPtr++]);
     }
   }
 
-  while (gPtr < galleryPhotos.length) {
-    mixed.push(galleryPhotos[gPtr++]);
+  while (gPtr < orderedGallery.length) {
+    mixed.push(orderedGallery[gPtr++]);
   }
 
   return mixed;
@@ -158,6 +165,7 @@ export default function TikTokFeed({
   const [isLoading, setIsLoading] = useState(false);
   const [allTags, setAllTags] = useState<TagItem[]>([]);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const seenRandomIdsRef = useRef<string[]>([]);
 
   // Bộ lọc Sắp xếp & Thời gian & Tiêu đề
   const [sortMode, setSortMode] = useState<"random" | "newest" | "oldest">("random");
@@ -373,6 +381,9 @@ export default function TikTokFeed({
         }
         if (cursor && cursor !== "random-infinite") params.set("cursor", cursor);
         if (targetId && !append) params.set("id", targetId);
+        if (sort === "random" && append && seenRandomIdsRef.current.length > 0) {
+          params.set("excludeIds", seenRandomIdsRef.current.slice(-150).join(","));
+        }
 
         params.set("mixGallery", mixGallery ? "true" : "false");
 
@@ -385,6 +396,12 @@ export default function TikTokFeed({
         const data = await res.json();
 
         const rawItems: MediaItem[] = data.items || [];
+        const fetchedIds = rawItems.map((it) => it.originalId || it.id);
+        if (append) {
+          seenRandomIdsRef.current = [...seenRandomIdsRef.current, ...fetchedIds].slice(-150);
+        } else {
+          seenRandomIdsRef.current = fetchedIds.slice(-150);
+        }
         const processed = processFeedItems(rawItems, mixGallery, sort);
         const newItemsWithKeys = attachFeedKeys(processed);
 
