@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { Play, Pause, Volume2, VolumeX, RotateCw, Maximize2, Minimize2, Heart, FastForward, ExternalLink } from "lucide-react";
+import { Play, Pause, Volume2, VolumeX, RotateCw, Maximize2, Minimize2, Heart, FastForward, ExternalLink, Trash2 } from "lucide-react";
 import Hls from "hls.js";
 
 interface VideoPlayerProps {
@@ -17,6 +17,7 @@ interface VideoPlayerProps {
   width?: number | null;
   height?: number | null;
   sourceUrl?: string | null;
+  onDelete?: () => void;
 }
 
 // Hàm format thời gian định dạng phút:giây (vd: 0:15, 1:24)
@@ -39,6 +40,7 @@ export default function VideoPlayer({
   width,
   height,
   sourceUrl,
+  onDelete,
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -696,6 +698,22 @@ export default function VideoPlayer({
           >
             <ExternalLink className="w-5 h-5 sm:w-6 sm:h-6" />
           </a>
+        )}
+
+        {/* Nút xóa video (chỉ Admin, sẽ mở hộp thoại xác nhận) */}
+        {onDelete && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete();
+            }}
+            aria-label="Xóa video"
+            title="Xóa video này"
+            className="w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center rounded-full bg-black/45 text-rose-400 backdrop-blur-xl hover:bg-rose-600/80 hover:text-white active:scale-90 transition-all border border-rose-500/30 shadow-xl"
+          >
+            <Trash2 className="w-5 h-5 sm:w-6 sm:h-6" />
+          </button>
         )}
       </div>
 
