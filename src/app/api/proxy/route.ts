@@ -3,6 +3,7 @@ import { execFile } from "child_process";
 import { prisma } from "@/lib/prisma";
 import { extractTubeMediaFromText } from "@/lib/tubeExtractor";
 import { extractViet69Video } from "@/lib/webScraper";
+import { extractTikTokMedia } from "@/lib/extractor";
 
 const CURL_BIN = process.platform === "win32" ? "curl.exe" : "curl";
 
@@ -123,6 +124,9 @@ export async function GET(request: NextRequest) {
       } else if (parsedUrl.hostname.includes("cd-vs.com")) {
         reqHeaders["Referer"] = "https://emb.cd-vs.com/";
         reqHeaders["Origin"] = "https://emb.cd-vs.com";
+      } else if (parsedUrl.hostname.includes("knit.bid")) {
+        reqHeaders["Referer"] = "https://xx.knit.bid/";
+        reqHeaders["Origin"] = "https://xx.knit.bid";
       } else {
         reqHeaders["Referer"] = parsedUrl.origin + "/";
       }
@@ -137,6 +141,8 @@ export async function GET(request: NextRequest) {
       activeUrl.includes("rdtcdn.com") ||
       activeUrl.includes("ypncdn.com");
     const isCdVsCdn = activeUrl.includes("cd-vs.com");
+    const isTikTokCdn = activeUrl.includes("tiktokcdn");
+    const isMirrorSaveCdn = /^https?:\/\/(?:cdn\.anh\.moe|zpi\.cx)\//i.test(activeUrl);
 
     const upstream: {
       status: number;
@@ -187,30 +193,46 @@ export async function GET(request: NextRequest) {
 
     await loadUpstream(activeUrl);
 
-    // Tự động làm mới token stream khi link ký hết hạn (410/403) cho Pornhub/RedTube/YouPorn và cd-vs.com (viet69)
-    if ((upstream.status === 410 || upstream.status === 403) && (isTubeCdn || isCdVsCdn)) {
+    // Tự động làm mới link khi CDN cũ trả về 403/410 (Pornhub/RedTube/YouPorn, cd-vs.com/viet69, TikTok CDN, và mirror cdn.anh.moe/zpi.cx -> cdn.save.moe)
+    if ((upstream.status === 410 || upstream.status === 403) && (isTubeCdn || isCdVsCdn || isTikTokCdn || isMirrorSaveCdn)) {
       try {
-        const mediaRecord = await prisma.mediaItem.findFirst({
-          where: { mediaUrl: activeUrl },
-          select: { id: true, sourceUrl: true },
-        });
-        if (mediaRecord?.sourceUrl) {
-          const pageRes = await fetch(mediaRecord.sourceUrl, {
-            headers: {
-              "User-Agent": reqHeaders["User-Agent"],
-              Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-              Cookie: "accessAgeDisclaimerPH=1",
-            },
-            redirect: "follow",
-            signal: AbortSignal.timeout(12000),
+        if (isMirrorSaveCdn) {
+          const mirrorUrl = activeUrl.replace(
+            /^https?:\/\/(?:cdn\.anh\.moe|zpi\.cx)\//i,
+            "https://cdn.save.moe/"
+          );
+          activeUrl = mirrorUrl;
+          await loadUpstream(activeUrl);
+        } else {
+          const mediaRecord = await prisma.mediaItem.findFirst({
+            where: { mediaUrl: activeUrl },
+            select: { id: true, sourceUrl: true },
           });
-          if (pageRes.ok) {
-            const pageHtml = await pageRes.text();
-            const refreshed = isCdVsCdn
-              ? await extractViet69Video(new URL(mediaRecord.sourceUrl), pageHtml)
-              : extractTubeMediaFromText(pageHtml);
-            if (refreshed?.videoUrl) {
-              activeUrl = refreshed.videoUrl;
+          if (mediaRecord?.sourceUrl) {
+            let refreshedUrl: string | null = null;
+            if (isTikTokCdn) {
+              const tt = await extractTikTokMedia(mediaRecord.sourceUrl);
+              refreshedUrl = tt?.mediaUrl || null;
+            } else {
+              const pageRes = await fetch(mediaRecord.sourceUrl, {
+                headers: {
+                  "User-Agent": reqHeaders["User-Agent"],
+                  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                  Cookie: "accessAgeDisclaimerPH=1",
+                },
+                redirect: "follow",
+                signal: AbortSignal.timeout(12000),
+              });
+              if (pageRes.ok) {
+                const pageHtml = await pageRes.text();
+                const refreshed = isCdVsCdn
+                  ? await extractViet69Video(new URL(mediaRecord.sourceUrl), pageHtml)
+                  : extractTubeMediaFromText(pageHtml);
+                refreshedUrl = refreshed?.videoUrl || null;
+              }
+            }
+            if (refreshedUrl) {
+              activeUrl = refreshedUrl;
               prisma.mediaItem
                 .update({
                   where: { id: mediaRecord.id },

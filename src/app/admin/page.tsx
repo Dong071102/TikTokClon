@@ -1258,6 +1258,69 @@ export default function AdminDashboardPage() {
     }
   };
 
+  // Lưu các video đã chọn thành 1 Album Video liên kết (giống Gallery của ảnh)
+  const handleSaveVideosAsGallery = async () => {
+    const selectedVideos = scrapedMediaItems.filter(
+      (m) => m.type === "VIDEO" && selectedMediaUrls.includes(m.url)
+    );
+
+    if (selectedVideos.length === 0) {
+      setWebScrapeMsg({ type: "error", text: "Vui lòng chọn ít nhất 1 video để tạo Album Video" });
+      return;
+    }
+
+    setIsSubmittingWebMedia(true);
+    setWebScrapeMsg(null);
+
+    try {
+      const tags = webGalleryTags
+        .split(/[,;\n]+/)
+        .map((t) => t.trim().replace(/^#/, ""))
+        .filter(Boolean);
+
+      const firstPageUrl = webScrapeUrl.split(/[\r\n,]+/)[0]?.trim() || selectedVideos[0].sourceUrl || null;
+      const firstVideoMeta = mediaMetaMap[selectedVideos[0].url];
+      const isLandscape =
+        firstVideoMeta?.width && firstVideoMeta?.height
+          ? firstVideoMeta.width > firstVideoMeta.height
+          : false;
+
+      const res = await fetch("/api/admin/media", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "VIDEO",
+          sourceType: "WEB_SCRAPE",
+          sourceUrl: firstPageUrl,
+          mediaUrl: selectedVideos[0].url,
+          galleryUrls: selectedVideos.map((v) => v.url),
+          thumbnailUrl: selectedVideos[0].thumbnailUrl || null,
+          title: webGalleryTitle.trim() || scrapedWebTitle || selectedVideos[0].pageTitle || null,
+          storageMode: webStorageMode,
+          tags,
+          duration: firstVideoMeta?.duration || null,
+          width: firstVideoMeta?.width || null,
+          height: firstVideoMeta?.height || null,
+          isLandscape,
+        }),
+      });
+
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Không thể lưu Album Video");
+
+      setWebScrapeMsg({
+        type: "success",
+        text: `Tạo Album Video liên kết thành công với ${selectedVideos.length} video! Đã lưu vào hệ thống.`,
+      });
+      loadMediaList();
+      loadExistingTags();
+    } catch (err: any) {
+      setWebScrapeMsg({ type: "error", text: err.message });
+    } finally {
+      setIsSubmittingWebMedia(false);
+    }
+  };
+
   // Lưu tất cả đã chọn: Gom các ảnh thành 1 bài Gallery + Lưu từng video thành bài riêng
   const handleSaveAllSelectedMedia = async () => {
     const selectedImages = scrapedMediaItems
@@ -3303,6 +3366,22 @@ export default function AdminDashboardPage() {
                         </button>
                       )}
 
+                      {selectedVideosCount > 1 && (
+                        <button
+                          type="button"
+                          onClick={handleSaveVideosAsGallery}
+                          disabled={isSubmittingWebMedia}
+                          className="flex-1 py-3.5 px-4 bg-fuchsia-600 hover:bg-fuchsia-500 active:scale-98 disabled:opacity-50 text-white font-semibold rounded-xl text-xs sm:text-sm transition flex items-center justify-center gap-2 shadow-lg shadow-fuchsia-600/20"
+                        >
+                          {isSubmittingWebMedia ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Layers className="w-4 h-4" />
+                          )}
+                          <span>Tạo 1 Album Video ({selectedVideosCount} video)</span>
+                        </button>
+                      )}
+
                       {selectedVideosCount > 0 && (
                         <button
                           type="button"
@@ -4058,7 +4137,12 @@ export default function AdminDashboardPage() {
 
                         {/* Badges định dạng (Type, Album, Source) */}
                         <div className="absolute top-2 left-10 flex gap-1.5 z-10 flex-wrap">
-                          {isGallery ? (
+                          {isGallery && item.type === "VIDEO" ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-fuchsia-600/90 text-white backdrop-blur-md flex items-center gap-1 shadow">
+                              <Layers className="w-3 h-3" />
+                              <span>Album Video ({item.galleryUrls.length})</span>
+                            </span>
+                          ) : isGallery ? (
                             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-pink-600/90 text-white backdrop-blur-md flex items-center gap-1 shadow">
                               <Layers className="w-3 h-3" />
                               <span>Album ({item.galleryUrls.length})</span>

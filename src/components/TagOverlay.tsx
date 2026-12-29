@@ -10,6 +10,7 @@ interface TagOverlayProps {
   onToggleTag: (tagSlug: string) => void;
   onOpenTagDrawer: () => void;
   onQuickAddTag?: () => void;
+  mediaType?: "IMAGE" | "VIDEO";
   isFromGallery?: boolean;
   galleryIndex?: number;
   galleryTotal?: number;
@@ -49,6 +50,7 @@ export default function TagOverlay({
   onToggleTag,
   onOpenTagDrawer,
   onQuickAddTag,
+  mediaType = "IMAGE",
   isFromGallery,
   galleryIndex,
   galleryTotal,
@@ -58,22 +60,32 @@ export default function TagOverlay({
 
   return (
     <div className="absolute left-0 bottom-14 sm:bottom-16 right-14 sm:right-16 pb-2 px-4 sm:px-5 pointer-events-none z-20 flex flex-col justify-end max-w-xl">
-      {/* Huy hiệu nếu ảnh thuộc Album / Gallery được trộn */}
-      {isFromGallery && (
+      {/* Huy hiệu nếu ảnh hoặc video thuộc Album / Gallery */}
+      {(isFromGallery || (onOpenFullGallery && galleryTotal && galleryTotal > 1)) && (
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 backdrop-blur-md text-white text-[11px] font-medium mb-2.5 shadow-sm border border-white/15 w-fit pointer-events-auto">
-          <Layers className="w-3.5 h-3.5 text-sky-400" />
-          <span className="font-semibold">Album</span>
+          <Layers className={`w-3.5 h-3.5 ${mediaType === "VIDEO" ? "text-purple-400" : "text-sky-400"}`} />
+          <span className="font-semibold">{mediaType === "VIDEO" ? "Album Video" : "Album"}</span>
           <span className="text-white/60">•</span>
-          <span>{galleryIndex && galleryTotal ? `Ảnh ${galleryIndex}/${galleryTotal}` : "Từ Album"}</span>
+          <span>
+            {galleryIndex && galleryTotal
+              ? `${mediaType === "VIDEO" ? "Video" : "Ảnh"} ${galleryIndex}/${galleryTotal}`
+              : galleryTotal
+              ? `${galleryTotal} ${mediaType === "VIDEO" ? "video" : "ảnh"}`
+              : "Từ Album"}
+          </span>
           {onOpenFullGallery && (
             <button
               onClick={(e) => {
                 e.stopPropagation();
                 onOpenFullGallery();
               }}
-              className="ml-1 text-sky-400 hover:text-sky-300 font-semibold underline underline-offset-2 transition"
+              className={`ml-1 font-semibold underline underline-offset-2 transition ${
+                mediaType === "VIDEO"
+                  ? "text-purple-300 hover:text-purple-200"
+                  : "text-sky-400 hover:text-sky-300"
+              }`}
             >
-              Xem cả album
+              {mediaType === "VIDEO" ? "Xem cả danh sách" : "Xem cả album"}
             </button>
           )}
         </div>

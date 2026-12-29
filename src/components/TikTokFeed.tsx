@@ -192,6 +192,12 @@ export default function TikTokFeed({
     initialIndex: number;
     title?: string;
   } | null>(null);
+  const [viewingVideoGallery, setViewingVideoGallery] = useState<{
+    videos: string[];
+    activeIndex: number;
+    title?: string;
+    sourceUrl?: string | null;
+  } | null>(null);
 
   // Thêm / sửa tag nhanh trực tiếp trên Client (chỉ dành cho tài khoản ADMIN)
   const [quickTagTarget, setQuickTagTarget] = useState<{
@@ -849,7 +855,7 @@ export default function TikTokFeed({
                 item.type === "VIDEO" ? (
                   <VideoPlayer
                     src={item.mediaUrl}
-                    isActive={idx === activeIndex}
+                    isActive={idx === activeIndex && !viewingVideoGallery && !viewingGallery}
                     isMuted={isMuted}
                     toggleMute={() => setIsMuted((prev) => !prev)}
                     defaultRotate={item.defaultRotate}
@@ -914,17 +920,28 @@ export default function TikTokFeed({
                         }
                       : undefined
                   }
+                  mediaType={item.type}
                   isFromGallery={item.isFromGallery}
-                  galleryIndex={item.galleryIndex}
-                  galleryTotal={item.galleryTotal}
+                  galleryIndex={item.galleryIndex || (item.galleryUrls && item.galleryUrls.length > 1 ? 1 : undefined)}
+                  galleryTotal={item.galleryTotal || (item.galleryUrls && item.galleryUrls.length > 1 ? item.galleryUrls.length : undefined)}
                   onOpenFullGallery={
                     item.galleryUrls && item.galleryUrls.length > 1
-                      ? () =>
-                          setViewingGallery({
-                            images: item.galleryUrls || [],
-                            initialIndex: (item.galleryIndex || 1) - 1,
-                            title: item.title,
-                          })
+                      ? () => {
+                          if (item.type === "VIDEO") {
+                            setViewingVideoGallery({
+                              videos: item.galleryUrls || [],
+                              activeIndex: Math.max(0, (item.galleryIndex || 1) - 1),
+                              title: item.title,
+                              sourceUrl: item.sourceUrl,
+                            });
+                          } else {
+                            setViewingGallery({
+                              images: item.galleryUrls || [],
+                              initialIndex: (item.galleryIndex || 1) - 1,
+                              title: item.title,
+                            });
+                          }
+                        }
                       : undefined
                   }
                 />
@@ -1622,6 +1639,92 @@ export default function TikTokFeed({
                 ))}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal xem toàn bộ Album Video (Playlist liên kết) */}
+      {viewingVideoGallery && (
+        <div className="fixed inset-0 z-50 bg-black/95 flex flex-col animate-fade-in backdrop-blur-md">
+          <div className="p-3 sm:p-4 flex items-center justify-between gap-2 border-b border-white/10 z-10 bg-black/60">
+            <div className="flex items-center gap-2 text-white font-semibold text-sm min-w-0">
+              <Layers className="w-4 h-4 text-purple-400 shrink-0" />
+              <span className="truncate">{viewingVideoGallery.title || "Album Video"}</span>
+              <span className="text-xs text-purple-300 font-normal shrink-0">
+                ({viewingVideoGallery.activeIndex + 1}/{viewingVideoGallery.videos.length})
+              </span>
+            </div>
+            <button
+              onClick={() => setViewingVideoGallery(null)}
+              className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition active:scale-95 shrink-0"
+              title="Đóng danh sách video"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="flex-1 relative overflow-hidden">
+            <VideoPlayer
+              key={viewingVideoGallery.videos[viewingVideoGallery.activeIndex]}
+              src={viewingVideoGallery.videos[viewingVideoGallery.activeIndex]}
+              isActive={true}
+              isMuted={isMuted}
+              toggleMute={() => setIsMuted((prev) => !prev)}
+              sourceUrl={viewingVideoGallery.sourceUrl}
+            />
+          </div>
+
+          {/* Thanh chọn nhanh từng video trong Album Video */}
+          <div className="shrink-0 border-t border-white/10 bg-neutral-950/95 px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center gap-2">
+            <button
+              type="button"
+              disabled={viewingVideoGallery.activeIndex <= 0}
+              onClick={() =>
+                setViewingVideoGallery((prev) =>
+                  prev ? { ...prev, activeIndex: Math.max(0, prev.activeIndex - 1) } : null
+                )
+              }
+              className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-30 text-white text-xs font-semibold transition active:scale-95 shrink-0"
+            >
+              ‹ Trước
+            </button>
+
+            <div className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+              {viewingVideoGallery.videos.map((vUrl, vIdx) => {
+                const isCur = vIdx === viewingVideoGallery.activeIndex;
+                return (
+                  <button
+                    key={`${vUrl}-${vIdx}`}
+                    type="button"
+                    onClick={() =>
+                      setViewingVideoGallery((prev) => (prev ? { ...prev, activeIndex: vIdx } : null))
+                    }
+                    className={`min-w-[44px] px-3 py-2 rounded-xl text-xs font-bold transition active:scale-95 shrink-0 ${
+                      isCur
+                        ? "bg-purple-600 text-white shadow-md shadow-purple-600/30"
+                        : "bg-white/10 text-neutral-300 hover:bg-white/20"
+                    }`}
+                  >
+                    #{vIdx + 1}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              disabled={viewingVideoGallery.activeIndex >= viewingVideoGallery.videos.length - 1}
+              onClick={() =>
+                setViewingVideoGallery((prev) =>
+                  prev
+                    ? { ...prev, activeIndex: Math.min(prev.videos.length - 1, prev.activeIndex + 1) }
+                    : null
+                )
+              }
+              className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-30 text-white text-xs font-semibold transition active:scale-95 shrink-0"
+            >
+              Sau ›
+            </button>
           </div>
         </div>
       )}

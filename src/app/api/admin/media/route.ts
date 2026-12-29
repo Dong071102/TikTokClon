@@ -514,17 +514,17 @@ async function createMediaRecord(data: any): Promise<{ item: any; merged: boolea
       }
     }
 
-    // 2. Tải toàn bộ các ảnh trong gallery (nếu có)
+    // 2. Tải toàn bộ các file trong gallery (ảnh hoặc video album nếu có)
     if (finalGalleryUrls.length > 0) {
       finalGalleryUrls = await Promise.all(
-        finalGalleryUrls.map(async (imgUrl: string) => {
-          if (imgUrl.startsWith("/uploads/")) return imgUrl;
+        finalGalleryUrls.map(async (itemUrl: string) => {
+          if (itemUrl.startsWith("/uploads/")) return itemUrl;
           try {
-            const dl = await downloadMediaLocally(imgUrl, "IMAGE");
+            const dl = await downloadMediaLocally(itemUrl, finalType);
             return dl.localUrl;
           } catch (err) {
-            console.error("[DOWNLOAD_GALLERY_IMG_FAILED]", imgUrl, err);
-            return imgUrl;
+            console.error("[DOWNLOAD_GALLERY_MEDIA_FAILED]", itemUrl, err);
+            return itemUrl;
           }
         })
       );
